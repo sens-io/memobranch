@@ -23,6 +23,22 @@ async function fixture(run: (options: { client: 'claude-code'; configPath: strin
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
+test('Cursor preserves other servers, verifies real MCP and refuses cross-client removal', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, '.cursor', 'mcp.json');
+  const options = { ...base, client: 'cursor' as const, configPath };
+  await mkdir(join(dir, '.cursor'));
+  const initial = { mcpServers: { other: { command: 'other' } } };
+  await writeFile(configPath, JSON.stringify(initial));
+  const plan = await previewClientSetup(options);
+  assert.equal(plan.entry.env.AMEM_ACTOR_ID, 'cursor');
+  assert.equal(plan.entry.env.AMEM_PERMISSIONS, 'read');
+  const { revision } = await applyClientSetup(plan);
+  assert.equal((await verifyClientSetup(options)).connected, true);
+  await assert.rejects(removeClientSetup({ ...base, configPath, expectedRevision: revision }), /ownership/);
+  await removeClientSetup({ ...options, expectedRevision: revision });
+  assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), initial);
+}));
+
 test('preview is side-effect-free and a fresh launch uses a tenant-bound read-only principal', async () => fixture(async (options) => {
   const plan = await previewClientSetup(options);
   assert.equal(plan.expectedRevision, 'missing');

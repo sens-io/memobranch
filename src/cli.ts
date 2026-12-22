@@ -133,12 +133,13 @@ async function main(): Promise<void> {
       const action = parsed.positionals[0] ?? 'preview';
       if (!['preview', 'apply', 'verify', 'remove'].includes(action)) throw new Error('Setup action must be preview, apply, verify, or remove');
       const client = flagString(parsed, 'client') ?? 'claude-code';
-      if (client !== 'claude-code') throw new Error('Only the claude-code project configuration is supported');
+      if (client !== 'claude-code' && client !== 'cursor') throw new Error('Supported clients: claude-code, cursor');
+      const defaultConfig = client === 'cursor' ? '.cursor/mcp.json' : '.mcp.json';
       const permissions = flagString(parsed, 'permissions') ?? 'read';
       if (permissions !== 'read' && permissions !== 'read,write') throw new Error('Setup permissions must be read or read,write');
       const expectedRevision = flagString(parsed, 'expected-revision');
       print(await runIntegrationSetup(action as 'preview' | 'apply' | 'verify' | 'remove', {
-        client, configPath: resolve(flagString(parsed, 'config') ?? '.mcp.json'), vaultRoot: root, permissions,
+        client, configPath: resolve(flagString(parsed, 'config') ?? defaultConfig), vaultRoot: root, permissions,
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
       }));
       return;
@@ -796,7 +797,7 @@ function help(): string {
 Usage:
   amem init [path] [--name NAME]
   amem config [migrate] | policy | version
-  amem setup [preview|apply|verify|remove] [--client claude-code] [--config .mcp.json] --root VAULT
+  amem setup [preview|apply|verify|remove] [--client claude-code|cursor] [--config PATH] --root VAULT
     apply/remove require --expected-revision HASH; --permissions read,write is explicit opt-in
   amem capture <text|-> [--extract] [--scope SCOPE] [--sensitivity LEVEL]
   amem extract <evidence-id>

@@ -2,6 +2,10 @@
 
 MemoBranch provides a preview-first Claude Code project configuration and automatic memory for DeepSeek Harness. Claude Code receives MCP tools; Harness can additionally retrieve approved memory before each model request and queue completed conversations for review. Automatic behavior is disabled by default.
 
+## Cursor project setup
+
+Select `cursor` as the setup client from the project root. The default is [Cursor's project MCP file](https://cursor.com/guides/coding-agent-mcp) at `.cursor/mcp.json`. Preview, revision-bound apply, verification and removal use the same steps as Claude Code below. The server uses the Cursor actor and read-only permissions by default. Verification starts the generated MCP server directly. Review the server in Cursor before use. This setup does not enable conversation capture.
+
 ## Claude Code project setup
 
 Initialize the vault separately with `amem init /absolute/path/to/vault`. Build or install MemoBranch before setup so its packaged MCP entry exists. The preview reads the vault configuration and reports whether model credentials exist in the current environment; it does not contact a model, modify a client, or initialize an absent vault.

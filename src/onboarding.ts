@@ -9,7 +9,7 @@ import { sha256, withFileLock } from './utils.js';
 import { MemoryVault } from './vault.js';
 
 export interface ClientSetupOptions {
-  client: 'claude-code';
+  client: 'claude-code' | 'cursor';
   configPath: string;
   vaultRoot: string;
   permissions?: 'read' | 'read,write';
@@ -22,7 +22,7 @@ export interface ClientSetupEntry {
 }
 export interface ClientSetupPlan {
   version: 1;
-  client: 'claude-code';
+  client: ClientSetupOptions['client'];
   configPath: string;
   vaultRoot: string;
   expectedRevision: string;
@@ -47,16 +47,18 @@ export async function previewClientSetup(options: ClientSetupOptions): Promise<C
   const normalized = normalize(options);
   const config = await new MemoryVault(normalized.vaultRoot).config();
   const current = await readConfig(normalized.configPath);
-  const entry = makeEntry(normalized.vaultRoot, config.tenantId, normalized.permissions);
+  const entry = makeEntry(normalized.vaultRoot, config.tenantId, normalized.permissions, normalized.client);
   const existing = servers(current.json).memobranch;
   if (existing !== undefined && !same(existing, entry)) fail('A different memobranch server already exists; it will not be overwritten');
   return {
-    version: 1, client: 'claude-code', configPath: normalized.configPath, vaultRoot: normalized.vaultRoot,
+    version: 1, client: normalized.client, configPath: normalized.configPath, vaultRoot: normalized.vaultRoot,
     expectedRevision: current.revision, entryName: 'memobranch', entry, change: existing === undefined ? 'add' : 'unchanged',
     diagnostics: { vaultReady: true, tenantBound: true, modelConfigured: Boolean(process.env.AMEM_LLM_API_KEY || process.env.OPENAI_API_KEY), automaticMemory: false },
     instructions: [
       'Apply explicitly with the displayed expected revision. Existing configuration is backed up before a change.',
-      'Claude Code may request project trust and approval for this MCP server. Then inspect /mcp or claude mcp get memobranch.',
+      normalized.client === 'cursor'
+        ? 'Review the project MCP server in Cursor settings and approve it only for trusted projects.'
+        : 'Claude Code may request project trust and approval for this MCP server. Then inspect /mcp or claude mcp get memobranch.',
       'This installs MCP tools. Automatic prompt recall and completed-turn capture are available only in the opt-in Harness integration.',
       'Model credentials and encryption keys remain in the launching environment and are never copied into this configuration.',
     ],
@@ -104,7 +106,8 @@ export async function removeClientSetup(options: ClientSetupOptions & { expected
   return withFileLock(`${normalized.configPath}.memobranch.lock`, async () => {
     const state = await readState(statePath);
     if (!state) return { removed: false, revision: (await readConfig(normalized.configPath)).revision, backupPath: null };
-    if (state.configPath !== normalized.configPath || state.vaultRoot !== normalized.vaultRoot) fail('Setup ownership does not match this client and vault');
+    if (state.configPath !== normalized.configPath || state.vaultRoot !== normalized.vaultRoot
+        || state.entry.env?.AMEM_ACTOR_ID !== normalized.client) fail('Setup ownership does not match this client and vault');
     const current = await readConfig(normalized.configPath);
     if (current.revision !== options.expectedRevision) fail('Client configuration changed; review it again before removal');
     const currentServers = servers(current.json);
@@ -130,19 +133,19 @@ export async function verifyClientSetup(options: ClientSetupOptions): Promise<{ 
 }
 
 function normalize(options: ClientSetupOptions): Required<ClientSetupOptions> {
-  if (options.client !== 'claude-code') fail('Supported client: claude-code');
+  if (options.client !== 'claude-code' && options.client !== 'cursor') fail('Supported clients: claude-code, cursor');
   if (!options.configPath?.trim() || !options.vaultRoot?.trim()) fail('An explicit client config file and vault root are required');
   const permissions = options.permissions ?? 'read';
   if (permissions !== 'read' && permissions !== 'read,write') fail('Setup permissions must be read or read,write');
-  return { client: 'claude-code', configPath: resolve(options.configPath), vaultRoot: resolve(options.vaultRoot), permissions };
+  return { client: options.client, configPath: resolve(options.configPath), vaultRoot: resolve(options.vaultRoot), permissions };
 }
 
-function makeEntry(vaultRoot: string, tenantId: string, permissions: string): ClientSetupEntry {
+function makeEntry(vaultRoot: string, tenantId: string, permissions: string, client: ClientSetupOptions['client']): ClientSetupEntry {
   return {
     type: 'stdio', command: process.execPath,
     args: [fileURLToPath(new URL('../dist/mcp.js', import.meta.url)), vaultRoot],
     env: {
-      AMEM_VAULT: vaultRoot, AMEM_ACTOR_ID: 'claude-code', AMEM_ACTOR_NAME: 'Claude Code',
+      AMEM_VAULT: vaultRoot, AMEM_ACTOR_ID: client, AMEM_ACTOR_NAME: client === 'cursor' ? 'Cursor' : 'Claude Code',
       AMEM_TENANT_ID: tenantId, AMEM_PERMISSIONS: permissions,
       AMEM_ALLOWED_SCOPES: 'user,project,public', AMEM_MAX_SENSITIVITY: 'internal',
     },
