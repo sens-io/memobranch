@@ -13,7 +13,7 @@
 - [x] Replay authorized recall decisions, preview dependencies and explore an interactive graph over time.
 
 ## 5. Ecosystem
-- [ ] Incremental source sync, reviewed Obsidian round trips, memory migration and Docker Compose setup.
+- [x] Incremental source sync, reviewed Obsidian round trips, memory migration and Docker Compose setup.
 
 ## 6. Evaluation
 - [ ] Real-model comparisons with costs and refusals, usage dashboard and an isolated interactive demo.

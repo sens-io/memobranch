@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fsPromises, { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:http';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -103,6 +104,20 @@ test('Obsidian export and edits are revision-bound and require separate Wiki app
   const writers = await Promise.allSettled([1,2].map(() => obsidianNote(vault, { ...input, approval: preview.approval })));
   assert.equal(writers.filter(result => result.status === 'fulfilled').length, 1);
   await assert.rejects(obsidianNote(vault, input), /never overwritten/);
+  const second = { ...input, file: join(dir, 'second.md') };
+  const another = await obsidianNote(vault, second);
+  assert.ok(another.status === 'preview');
+  const unlink = fsPromises.unlink;
+  const mock = t.mock.method(fsPromises, 'unlink', async (path: Parameters<typeof unlink>[0]) => {
+    if (String(path).includes('.memobranch-')) throw new Error('cleanup failed');
+    return unlink(path);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await obsidianNote(vault, { ...second, approval: another.approval });
+    assert.ok(result.status === 'exported' && result.cleanupRequired);
+    assert.equal(await readFile(result.cleanupRequired,'utf8'), await readFile(second.file,'utf8'));
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
   const original = await readFile(file, 'utf8');
   const back = { ...input, action: 'return' as const };
   await assert.rejects(obsidianNote(vault, back), /edited note/);

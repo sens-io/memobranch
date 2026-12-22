@@ -38,6 +38,7 @@ async function publish(path: string, markdown: string) {
   const parent = dirname(path);
   const temporary = join(parent, '.memobranch-' + randomUUID() + '.tmp');
   if (await realpath(parent) !== parent) invalid('Destination changed');
+  let published = false;
   const handle = await open(temporary, 'wx', 0o600);
   try {
     try { await handle.writeFile(markdown); await handle.sync(); }
@@ -45,7 +46,15 @@ async function publish(path: string, markdown: string) {
     throwIfCancelled();
     if (await realpath(parent) !== parent) invalid('Destination changed');
     await link(temporary, path);
-  } finally { await unlink(temporary); }
+    published = true;
+  } finally {
+    try { await unlink(temporary); }
+    catch (error) {
+      if (!published) throw error;
+      return temporary;
+    }
+  }
+  return null;
 }
 
 async function read(path: string) {
@@ -90,12 +99,12 @@ export async function obsidianNote(vault: MemoryVault, options: z.input<typeof n
     if (approval !== undefined && approval !== token) invalid('Review the current note and destination again');
     throwIfCancelled();
     if (typeof doc.meta.expiresAt === 'string' && Date.parse(doc.meta.expiresAt) <= Date.now()) invalid('Page expired');
-    if (approval && action === 'export') await publish(path, markdown);
-    return { action, path, key, revision: page.revision, ...resource, approval: token,
+    const cleanupRequired = approval && action === 'export' ? await publish(path, markdown) : null;
+    return { action, path, key, cleanupRequired, revision: page.revision, ...resource, approval: token,
       before: action === 'return' ? body : '', after: edited, diff: reviewDiff(action === 'return' ? body : '', edited) };
   }, 'read');
   if (!approval) return { status: 'preview' as const, ...prepared };
-  if (action === 'export') return { status: 'exported' as const, path: prepared.path };
+  if (action === 'export') return { status: 'exported' as const, path: prepared.path, cleanupRequired: prepared.cleanupRequired };
   const result = await vault.wikiCorrect(key, prepared.after, { expectedRevision: prepared.revision });
   return { status: 'proposed' as const, ...result };
 }
