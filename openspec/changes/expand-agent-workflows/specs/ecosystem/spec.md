@@ -14,3 +14,14 @@ The local host SHALL preview bounded Markdown and text directories or committed 
 #### Scenario: Watch
 - **WHEN** the caller cancels polling or the selected root changes
 - **THEN** stop subsequent cycles without switching to another directory
+
+### Requirement: Local Compose maintenance
+The container SHALL run maintenance without published ports, load a mounted key and persist the vault across restarts.
+
+#### Scenario: Fresh and existing volumes
+- **WHEN** the service starts twice on the same empty volume with a valid key
+- **THEN** initialize once and report healthy without replacing the configuration
+
+#### Scenario: Unrelated files
+- **WHEN** a nonempty directory lacks vault configuration
+- **THEN** refuse automatic initialization

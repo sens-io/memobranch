@@ -1,0 +1,26 @@
+services:
+  memobranch:
+    build: .
+    init: true
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    volumes:
+      - vault:/vault
+    secrets:
+      - master_key
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4888/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 60s
+secrets:
+  master_key:
+    file: ${MEMOBRANCH_KEY_FILE:?Set MEMOBRANCH_KEY_FILE to an absolute private key file path}
+volumes:
+  vault:
