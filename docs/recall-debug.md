@@ -1,0 +1,7 @@
+# Replay a recall decision
+
+Use vault.debugRecall(query, options, previousReceipt) or the debug-recall CLI action. The result contains the ordinary recall output, a signed receipt and a comparison. Keep just the receipt object in a private local JSON file for the CLI's --receipt option. The full output contains knowledge text. Even the receipt exposes record IDs, scores and a binding digest, so treat it as private. The vault may initialize its local proof key. No recall history is saved automatically.
+
+Use the same vault, actor ID and exact query on replay. Select current options explicitly, including sensitive or secret access and semantic search. The previous receipt cannot enable options or grant permissions. Replay runs a new search and compares decisions only for currently eligible IDs with matching revisions. A missing previous decision can indicate a new match or revision. Removed or newly restricted results are omitted. The receipt records what was supplied as context. It cannot establish which facts a model relied on.
+
+Rank is one-based. Baseline is the original search score. Score includes any adaptive adjustment. Semantic indicates actual semantic participation. Decisions distinguish selected, budget, duplicate and limit. Ordinary search evaluates only the requested search window. Adaptive ranking evaluates up to the configured maximum before applying the requested count, so only adaptive recall reports limit exclusions. Neither mode enumerates inaccessible records or nonmatches.

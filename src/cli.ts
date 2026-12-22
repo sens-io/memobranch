@@ -229,6 +229,15 @@ async function main(): Promise<void> {
       print(await vault.recordFeedback(requiredPositional(parsed, 0, 'memory ID'), numberFlag(parsed, 'expected-revision', NaN), outcome));
       return;
     }
+    case 'debug-recall': {
+      const { limit, includeSensitive, includeSecret, semantic } = searchOptions(parsed);
+      const { maxCharacters, maxTokens } = contextBudget(parsed);
+      const file = flagString(parsed, 'receipt');
+      print(await vault.debugRecall(requiredText(parsed.positionals.join(' '), 'A recall query is required'),
+        { limit, includeSensitive, includeSecret, semantic, maxCharacters, maxTokens, adaptive: flagBoolean(parsed, 'adaptive') },
+        file ? await readImportPreview(file) : undefined));
+      return;
+    }
     case 'recall':
       print(await vault.recall(requiredText(parsed.positionals.join(' '), 'A recall query is required'), {
         ...searchOptions(parsed), ...contextBudget(parsed), adaptive: flagBoolean(parsed, 'adaptive'),
@@ -828,6 +837,7 @@ Usage:
   amem search <query> [--semantic] [--include-sensitive] [--include-secret]
   amem profile | suggestions [--offset N] [--limit N]
   amem feedback <memory-id> helpful|harmful --expected-revision N
+  amem debug-recall <query> [--receipt FILE] [--adaptive] [--limit N] [--max-chars N]
   amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
   amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
   amem import preview <directory> > import-plan.json

@@ -1,4 +1,5 @@
 import { memoryBranch } from './memory-branch.js';
+import { inspectRecall, debugOptions, type RecallDecision } from './recall-debug.js';
 import { rankingFactor } from './adaptive-recall.js';
 import { existsSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1195,11 +1196,28 @@ export class MemoryVault {
   }
 
   async recall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean } = {}): Promise<RecallResult> {
+    return this.executeRecall(query, options);
+  }
+
+  async debugRecall(query: string, options: z.input<typeof debugOptions> = {}, previous?: unknown) {
+    const parsed = debugOptions.safeParse(options);
+    if (!parsed.success || typeof query !== 'string') throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid debug recall options');
+    return this.settledRead(async () => {
+      const config = await this.config();
+      if (!query.trim() || query.length > config.limits.maxQueryCharacters) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid recall query');
+      return inspectRecall(this.root, config, this.principal, query, previous, decisions =>
+        this.executeRecall(query, parsed.data as SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions));
+    });
+  }
+
+  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions?: RecallDecision[]): Promise<RecallResult> {
     const requested = options.maxCharacters ?? 12_000;
     if (!Number.isSafeInteger(requested) || requested < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Recall character budget must be a positive integer');
     return this.settledRead(async () => {
       const config = await this.config();
       const records = await this.recallRecords(query, options.adaptive === true ? { ...options, limit: config.limits.maxResults } : options);
+      const baseline = decisions ? new Map(records.map(item => [item.record.id, item.hit.score])) : undefined;
+      let limited: typeof records = [];
       if (options.adaptive === true) {
         const now = Date.now();
         for (const record of records) {
@@ -1210,11 +1228,19 @@ export class MemoryVault {
         records.sort((a, b) => b.hit.score - a.hit.score);
         const limit = options.limit ?? 8;
         if (!Number.isSafeInteger(limit) || limit < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid adaptive recall limit');
-        records.splice(limit);
+        limited = records.splice(limit);
       }
       const packed = packContext(records.map(({ record }) => ({ id: record.id, section: 'retrieved', text: JSON.stringify(record) })),
         { ...options, maxCharacters: Math.min(requested, config.limits.maxContextCharacters) });
       const selected = new Set(packed.selected.map(block => block.id));
+      if (decisions && baseline) {
+        const omitted = new Map(packed.budget.omitted.map(item => [item.id, item.reason]));
+        for (const [index, { hit, record }] of [...records, ...limited].entries()) {
+          decisions.push({ id: record.id, revision: record.revision, rank: index + 1, score: hit.score,
+            baseline: baseline.get(record.id)!, semantic: hit.semanticApplied === true,
+            reason: index >= records.length ? 'limit' : selected.has(record.id) ? 'selected' : omitted.get(record.id) ?? 'budget' });
+        }
+      }
       return { text: packed.text, truncated: packed.truncated, budget: packed.budget,
         memories: records.filter(item => selected.has(item.record.id) && item.ordinary).map(({ hit, record }) => ({ ...hit, snippet: record.body })),
         wikiPages: records.filter(item => selected.has(item.record.id) && !item.ordinary).map(item => item.record) };
