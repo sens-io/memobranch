@@ -20,7 +20,7 @@ const record = z.object({
   id: wikiJobIdSchema, createdAt: z.string().datetime(), tenant: label, owner: label, reviewer: label,
   name: label, revision: rev, state: z.enum(['draft','open','returned','approved']),
   plan: wikiPlanSchema, approvals: z.array(page).max(40),
-  comments: z.array(z.object({ page, text: note, actor: label, revision: rev }).strict()).max(200)
+  comments: z.array(z.object({ page, text: note, actor: label, revision: rev }).strict()).max(201)
 }).strict();
 const ref = { id: wikiJobIdSchema, revision: rev };
 const command = z.discriminatedUnion('action', [
@@ -129,7 +129,7 @@ export async function memoryBranch(vault: MemoryVault, encryption: EncryptionMan
     if (cmd.action !== 'show') {
       if (cmd.action !== 'create') b.revision++;
       if (!record.safeParse(b).success) invalid();
-      if (b.state !== 'returned' && Buffer.byteLength(JSON.stringify(b)) > 4_950_000) {
+      if (['create', 'replace', 'comment'].includes(cmd.action) && Buffer.byteLength(JSON.stringify(b)) > 4_950_000) {
         throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Reserve space for review decisions');
       }
       await store.write(b);

@@ -117,6 +117,11 @@ test('memory branch reserves a return reason after the last ordinary comment', a
   await assert.rejects(reviewer.memoryBranch({ action: 'comment', id, revision: 2, page, text: 'extra' }));
   const returned = await reviewer.memoryBranch({ action: 'return', id, revision: 2, page, text: 'please revise' });
   assert.ok('preview' in returned && returned.state === 'returned' && returned.comments.length === 200);
+  // Simulate a pre-limit proposal with 200 ordinary comments.
+  current.comments.push({ page, text: 'legacy comment', actor: 'human', revision: 1 });
+  await store.write(current);
+  const legacy = await reviewer.memoryBranch({ action: 'return', id, revision: 2, page, text: 'please revise' });
+  assert.ok('preview' in legacy && legacy.comments.length === 201 && legacy.state === 'returned');
 });
 
 test('Wiki jobs: persist encrypted proposals across instances without canonical writes, then explicitly apply', async t => {
