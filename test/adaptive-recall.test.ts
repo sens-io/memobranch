@@ -47,12 +47,20 @@ test('review feedback serializes competing writes and reranks before limiting wi
     assert.equal(firstNegative.feedback.lastUsed, old.validatedAt);
     assert.ok(rankingFactor({ ...old, feedback: firstNegative.feedback }, yearLater) < rankingFactor(old, yearLater));
     const notices: SuggestionNotice[] = [];
-    const service = new MaintenanceService(vault, notice => notices.push(notice));
+    const service = new MaintenanceService(vault, notice => {
+      notices.push(notice);
+      if (notices.length === 1) throw new Error('offline');
+      return Promise.reject(new Error('offline'));
+    });
     await Promise.all([service.runOnce(), service.runOnce()]);
     assert.deepEqual(notices, [{ counts: { 'negative-feedback': 1 }, hasMore: false }]);
     await vault.recordFeedback(other, old.revision + 1, 'helpful');
     await service.runOnce();
     assert.deepEqual(notices[1], { counts: {}, hasMore: false });
+    const broken = new MemoryVault(root);
+    broken.learningView = async () => { throw new Error('private evidence path'); };
+    await assert.rejects(new MaintenanceService(broken, () => assert.fail()).runOnce(),
+      { message: 'Unable to compute maintenance suggestions' });
     await vault.recordFeedback(target, revision + 2, 'harmful');
     assert.equal((await reader.recall('Atlas', { adaptive: true, limit: 1 })).memories[0]?.id, original[0]);
   } finally { await rm(root, { recursive: true, force: true }); }

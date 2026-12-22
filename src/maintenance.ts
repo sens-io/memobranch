@@ -202,11 +202,17 @@ export class MaintenanceService {
     const recovery = await this.vault.recover();
     throwIfCancelled();
     if (this.onSuggestions) {
-      const page = await this.vault.learningView('suggestions');
+      const page = await this.vault.learningView('suggestions').catch(() => {
+        throwIfCancelled();
+        throw new AgentMemoryError('VALIDATION_FAILED', 'Unable to compute maintenance suggestions');
+      });
       throwIfCancelled();
       const counts: Record<string, number> = {};
       for (const item of page.items) counts[item.reason] = (counts[item.reason] ?? 0) + 1;
-      this.onSuggestions({ counts, hasMore: page.nextOffset !== null });
+      // A notification sink may fail or never settle. Keep maintenance independent.
+      try {
+        void Promise.resolve(this.onSuggestions({ counts, hasMore: page.nextOffset !== null })).catch(() => undefined);
+      } catch { /* Best-effort delivery only. */ }
       throwIfCancelled();
     }
     const expiry = await this.vault.expireDue();
