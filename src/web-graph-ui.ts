@@ -34,10 +34,10 @@ function wikiGraphPanel(catalog){
    const past=data.mode==='historical-support',root=data.nodes.find(n=>n.key===data.key);
    if(!past&&data.timeline.length){
     const dates=data.timeline,slider=field('revision','提交时间轴 · 最近 '+dates.length+' 次变更','range');
-    slider.input.min='0';slider.input.max=String(dates.length-1);slider.input.step='1';slider.input.value=slider.input.max;
-    const caption=el('output','',stamp(dates[dates.length-1].committedAt));
-    slider.input.addEventListener('input',()=>{clear();caption.textContent=stamp(dates[Number(slider.input.value)].committedAt);});
-    slider.input.addEventListener('change',()=>{date.input.value='';void load(dates[Number(slider.input.value)].commit);});
+    slider.input.min='0';slider.input.max=String(dates.length);slider.input.step='1';slider.input.value=slider.input.max;
+    const caption=el('output','','当前');
+    slider.input.addEventListener('input',()=>{clear();const point=dates[Number(slider.input.value)];caption.textContent=point?stamp(point.committedAt):'当前';});
+    slider.input.addEventListener('change',()=>{date.input.value='';void load(dates[Number(slider.input.value)]?.commit);});
     rail.replaceChildren(slider.label,caption);
    }
    const map=el('div','mb-map'),center=el('div','mb-pivot');
@@ -46,7 +46,10 @@ function wikiGraphPanel(catalog){
     const column=el('div'),items=data.nodes.filter(n=>n[kind]).sort((a,b)=>a[kind]-b[kind]);
     column.append(el('strong','',title+' · '+items.length));
     for(const n of items){
-     const node=button(n.title,()=>{pick.input.value=n.key;rail.replaceChildren();void load(commit);});
+     const node=button(n.title,()=>{if(!Array.from(pick.input.options).some(o=>o.value===n.key)){
+       const choice=el('option','',n.title+' · '+n.key);choice.value=n.key;pick.input.append(choice);
+      }
+      pick.input.value=n.key;rail.replaceChildren();void load(data.commit);});
      node.append(el('small','',n.key+' · v'+n.revision+' · '+n[kind]+' 跳'));column.append(node);
     }
     if(!items.length)column.append(el('small','','没有关联页面'));

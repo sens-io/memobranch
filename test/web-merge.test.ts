@@ -3,6 +3,7 @@ import fsPromises, { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/pro
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { AgentMemoryError } from '../src/errors.js';
 import { LlmClient } from '../src/llm.js';
 import { serializeMarkdown } from '../src/markdown.js';
 import { cancellationError, operationSignal } from '../src/operation.js';
@@ -66,6 +67,30 @@ test('Web impact graph traverses cycles and selects authorized time slices witho
   }
   assert.notEqual((await call(handle, 'wiki-graph', { key: datedKey, at: example.input.at, commit: head })).status, 200);
   assert.equal(await vault.git.run(['rev-parse','HEAD']), head);
+});
+
+test('graph omits denied timeline entries and refuses a page expiring during Git inspection', async t => {
+  const { vault, input } = await fixture(t);
+  const original = vault.wikiSnapshotWithValidation.bind(vault);
+  const hook = t.mock.method(vault, 'wikiSnapshotWithValidation', async (options: Parameters<typeof original>[0]) => {
+    if (options.commit === input.fromCommit) throw new AgentMemoryError('AUTHORIZATION_DENIED', 'denied');
+    return original(options);
+  });
+  const graph = await vault.wikiGraph({ key: input.pageKey });
+  assert.ok(graph.mode === 'current' && graph.timeline.length === 1);
+  assert.ok(!JSON.stringify(graph).includes(input.fromCommit));
+  hook.mock.restore();
+  const page = await vault.get(wikiPageId(input.pageKey)), deadline = Date.now() + 60000;
+  page.meta.expiresAt = new Date(deadline).toISOString();
+  await writeFile(join(vault.root, page.path), serializeMarkdown(page.meta, page.body));
+  await vault.git.commit('deadline', vault.principal);
+  const run = vault.git.run.bind(vault.git);
+  t.mock.method(vault.git, 'run', async (...args: Parameters<typeof run>) => {
+    const result = await run(...args);
+    if (args[0][0] === 'log') t.mock.method(Date, 'now', () => deadline + 1);
+    return result;
+  });
+  await assert.rejects(vault.wikiGraph({ key: input.pageKey }), /availability changed/);
 });
 
 test('Web dated comparison: resolve once, pin the real hash for preparation and approve separately without rewriting sources',async t=>{

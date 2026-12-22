@@ -152,18 +152,39 @@ export class MemoryVault {
       validate();
       return { ...graph, mode: 'historical-support' as const, commit: snapshot.commit, selection: snapshot.selection };
     }
-    return this.settledRead(async () => {
+    const identity = stableWikiJson(this.principal);
+    const deadlines: number[] = [];
+    const result = await this.settledRead(async () => {
       const pages = await this.wikiEngine().referencePages({});
       const focus = pages.find(p => (p.meta.type === 'memory' ? 'legacy:' + p.meta.id : p.meta.key) === key);
       if (!focus) throw new AgentMemoryError('NOT_FOUND', 'Wiki page unavailable');
       const log = await this.git.run(['log', '--first-parent', '-50', '--format=%H %cI', '--', focus.path]);
-      const timeline = log.split('\n').filter(Boolean).map(line => {
+      const timeline: Array<{ commit: string; committedAt: string }> = [];
+      for (const line of log.split('\n').filter(Boolean).reverse()) {
         const [hash, time] = line.split(' ');
-        return { commit: hash!, committedAt: time! };
-      }).reverse();
-      return { timeline, ...inspectGraph(pages.filter(p => p.meta.type !== 'memory' || factEffectiveAt(p.meta)), key),
-        mode: 'current' as const };
+        try {
+          const { support } = await this.wikiSnapshotWithValidation({ commit: hash!, pageKeys: [key] });
+          if (support.expiresAt) deadlines.push(Date.parse(support.expiresAt));
+          timeline.push({ commit: hash!, committedAt: time! });
+        } catch (error) {
+          throwIfCancelled();
+          if (!(error instanceof AgentMemoryError) || !['AUTHORIZATION_DENIED','NOT_FOUND','VALIDATION_FAILED','CONTENT_TOO_LARGE','ENCRYPTION_KEY_UNAVAILABLE'].includes(error.code)) throw error;
+        }
+      }
+      const graph = inspectGraph(pages, key);
+      const selected = new Set(graph.nodes.map(n => n.key));
+      for (const { meta } of pages) {
+        if (!selected.has(meta.type === 'memory' ? 'legacy:' + meta.id : meta.key)) continue;
+        if (meta.expiresAt) deadlines.push(Date.parse(meta.expiresAt));
+        if (meta.type === 'memory' && meta.validUntil) deadlines.push(Date.parse(meta.validUntil));
+      }
+      return { timeline, ...graph, mode: 'current' as const };
     });
+    throwIfCancelled();
+    if (identity !== stableWikiJson(this.principal) || deadlines.some(end => Date.now() >= end)) {
+      throw new AgentMemoryError('VALIDATION_FAILED', 'Graph authority or availability changed during inspection');
+    }
+    return result;
   }
   async wikiSnapshot(options: WikiSnapshotOptions | WikiDatedSnapshotOptions): Promise<WikiSnapshot> {
     const result = await this.readWikiSnapshot(options); result.validate(); return result.snapshot;

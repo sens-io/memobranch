@@ -34,6 +34,9 @@ test('graph controls discard late results and request the exact timeline commit'
   assert.ok(nodes(panel).some(n => n.textContent === 'title-b'));
   assert.ok(!nodes(panel).some(n => n.textContent === 'title-a'));
   const slider = nodes(panel).find(n => n.name === 'revision')!;
+  assert.equal(slider.value, '1');
+  slider.value = '0';
+  slider.events.get('input')!();
   slider.events.get('change')!();
   assert.equal(pending[2]!.input.commit, '1'.repeat(40));
   pending[2]!.done({ ...response('b'), mode: 'historical-support', commit: '1'.repeat(40) });

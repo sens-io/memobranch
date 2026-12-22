@@ -10,7 +10,7 @@
 - [x] Isolated memory branches and multi-agent change requests with review, comments, conflicts and explicit merge.
 
 ## 4. Inspection
-- [ ] Replay authorized recall decisions, preview dependencies and explore an interactive graph over time.
+- [x] Replay authorized recall decisions, preview dependencies and explore an interactive graph over time.
 
 ## 5. Ecosystem
 - [ ] Incremental source sync, reviewed Obsidian round trips, memory migration and Docker Compose setup.
