@@ -23,6 +23,24 @@ async function fixture(run: (options: { client: 'claude-code'; configPath: strin
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
+test('OpenClaw removes only its own empty containers', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, 'openclaw.json');
+  const options = { ...base, client: 'openclaw' as const, configPath };
+  for (const initial of [{}, { mcp: {} }, { mcp: { servers: {} } }]) {
+    await writeFile(configPath, JSON.stringify(initial));
+    const { revision } = await applyClientSetup(await previewClientSetup(options));
+    await removeClientSetup({ ...options, expectedRevision: revision });
+    assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), initial);
+  }
+  await writeFile(configPath, '{}');
+  await applyClientSetup(await previewClientSetup(options));
+  const edited = JSON.parse(await readFile(configPath, 'utf8'));
+  edited.mcp.servers.other = { command: 'other' };
+  await writeFile(configPath, JSON.stringify(edited));
+  await removeClientSetup(await previewClientSetup(options));
+  assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), { mcp: { servers: { other: { command: 'other' } } } });
+}));
+
 test('OpenClaw uses nested servers and preserves other settings', async () => fixture(async (base, dir) => {
   const configPath = join(dir, 'openclaw.json');
   const options = { ...base, client: 'openclaw' as const, configPath };

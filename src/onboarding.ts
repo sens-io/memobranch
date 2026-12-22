@@ -34,6 +34,7 @@ export interface ClientSetupPlan {
   instructions: string[];
 }
 interface SetupState {
+  createdContainer?: 'mcp' | 'servers';
   version: 1;
   configPath: string;
   vaultRoot: string;
@@ -95,7 +96,11 @@ export async function applyClientSetup(plan: ClientSetupPlan): Promise<{ applied
     // The backup/state files carry only this explicitly selected installation.
     // A crash before ownership is recorded leaves the client entry untouched by remove.
     await replaceChecked(options.configPath, current.revision, nextText);
-    await atomicPrivateWrite(statePath, `${JSON.stringify({ version: 1, configPath: options.configPath, vaultRoot: options.vaultRoot, entry: currentPlan.entry, backupPath } satisfies SetupState, null, 2)}\n`);
+    const ownership: SetupState = { version: 1, configPath: options.configPath, vaultRoot: options.vaultRoot, entry: currentPlan.entry, backupPath };
+    if (options.client === 'openclaw' && clawConfig(current.json).servers === undefined) {
+      ownership.createdContainer = current.json.mcp === undefined ? 'mcp' : 'servers';
+    }
+    await atomicPrivateWrite(statePath, `${JSON.stringify(ownership, null, 2)}\n`);
     return { applied: true, revision: sha256(nextText), backupPath, statePath };
   });
 }
@@ -118,7 +123,12 @@ export async function removeClientSetup(options: ClientSetupOptions & { expected
     if (!same(currentServers.memobranch, state.entry)) fail('The installed server was changed; removal requires manual inspection');
     const nextServers = { ...currentServers };
     delete nextServers.memobranch;
-    const next = withServers(current.json, normalized.client, nextServers);
+    const next: Record<string, unknown> = withServers(current.json, normalized.client, nextServers);
+    if (normalized.client === 'openclaw' && state.createdContainer && !Object.keys(nextServers).length) {
+      const mcp = clawConfig(next);
+      delete mcp.servers;
+      if (state.createdContainer === 'mcp' && !Object.keys(mcp).length) delete next.mcp;
+    }
     const text = renderClientConfig(next);
     await replaceChecked(normalized.configPath, current.revision, text);
     await rm(statePath);
