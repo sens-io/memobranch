@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { MaintenanceService, type SuggestionNotice } from '../src/maintenance.js';
 import { MemoryVault } from '../src/vault.js';
 import { principalFromEnv } from '../src/policy.js';
 import { rankingFactor } from '../src/adaptive-recall.js';
@@ -45,7 +46,13 @@ test('review feedback serializes competing writes and reranks before limiting wi
     const firstNegative = await vault.recordFeedback(other, old.revision, 'harmful');
     assert.equal(firstNegative.feedback.lastUsed, old.validatedAt);
     assert.ok(rankingFactor({ ...old, feedback: firstNegative.feedback }, yearLater) < rankingFactor(old, yearLater));
+    const notices: SuggestionNotice[] = [];
+    const service = new MaintenanceService(vault, notice => notices.push(notice));
+    await Promise.all([service.runOnce(), service.runOnce()]);
+    assert.deepEqual(notices, [{ counts: { 'negative-feedback': 1 }, hasMore: false }]);
     await vault.recordFeedback(other, old.revision + 1, 'helpful');
+    await service.runOnce();
+    assert.deepEqual(notices[1], { counts: {}, hasMore: false });
     await vault.recordFeedback(target, revision + 2, 'harmful');
     assert.equal((await reader.recall('Atlas', { adaptive: true, limit: 1 })).memories[0]?.id, original[0]);
   } finally { await rm(root, { recursive: true, force: true }); }

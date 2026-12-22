@@ -1,10 +1,10 @@
 ## 1. Adoption
-- [ ] Python SDK with bounded recall, explanation, evidence capture and opt-in turn handling. Test against a real temporary vault.
-- [ ] Preview, apply, verify and remove client setup for Cursor, Codex and OpenClaw alongside Claude Code.
-- [ ] Opt-in automatic recall and completed-turn capture in supported clients with privacy controls.
+- [x] Python SDK with bounded recall, explanation, evidence capture and opt-in turn handling. Test against a real temporary vault.
+- [x] Preview, apply, verify and remove client setup for Cursor, Codex and OpenClaw alongside Claude Code.
+- [x] Opt-in automatic recall and completed-turn capture in supported clients with privacy controls.
 
 ## 2. Learning
-- [ ] Feedback and ranking, correction and failure learning, consolidation suggestions, reversible decay and reviewed user preferences.
+- [x] Feedback and ranking, correction and failure learning, consolidation suggestions, reversible decay and reviewed user preferences.
 
 ## 3. Collaboration
 - [ ] Isolated memory branches and multi-agent change requests with review, comments, conflicts and explicit merge.

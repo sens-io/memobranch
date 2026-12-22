@@ -11,6 +11,10 @@ The vault SHALL show only current approved user preferences in the profile and d
 - **WHEN** visible memories contain negative feedback, conflicts, stale validation, expired intervals or repeated statements
 - **THEN** suggest review by ID and revision without editing any record
 
+#### Scenario: Periodic reminders
+- **WHEN** the service explicitly enables suggestions
+- **THEN** each maintenance cycle reports only authorized first-page counts and a continuation indicator before expiry processing
+
 ### Requirement: Review-controlled ranking
 Feedback SHALL be revision-bound and require review permission. Adaptive recall SHALL rank only eligible memories, with bounded effects from usefulness, observed use, confidence and age.
 

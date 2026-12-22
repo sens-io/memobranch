@@ -10,6 +10,11 @@ import { cancellationError, combineSignals, operationSignal, throwIfCancelled, w
 import type { MemoryVault } from './vault.js';
 import { nowIso, withFileLock, writeText } from './utils.js';
 
+export interface SuggestionNotice {
+  counts: Record<string, number>;
+  hasMore: boolean;
+}
+
 export interface MaintenanceResult {
   startedAt: string;
   finishedAt: string;
@@ -46,7 +51,7 @@ export class MaintenanceService {
   private stopped: Promise<void> | null = null;
   private starting: Promise<ServiceHandle> | null = null;
 
-  constructor(readonly vault: MemoryVault) {
+  constructor(readonly vault: MemoryVault, private readonly onSuggestions?: (notice: SuggestionNotice) => void) {
     this.leasePath = join(vault.root, '.amem', 'service.json');
     this.leaseLockPath = join(vault.root, '.amem', 'service.lock');
   }
@@ -196,6 +201,14 @@ export class MaintenanceService {
     const startedAt = nowIso();
     const recovery = await this.vault.recover();
     throwIfCancelled();
+    if (this.onSuggestions) {
+      const page = await this.vault.learningView('suggestions');
+      throwIfCancelled();
+      const counts: Record<string, number> = {};
+      for (const item of page.items) counts[item.reason] = (counts[item.reason] ?? 0) + 1;
+      this.onSuggestions({ counts, hasMore: page.nextOffset !== null });
+      throwIfCancelled();
+    }
     const expiry = await this.vault.expireDue();
     throwIfCancelled();
     const index = await this.vault.reindex(Boolean((await this.vault.config()).index.embeddingModel));

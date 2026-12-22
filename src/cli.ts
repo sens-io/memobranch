@@ -663,7 +663,8 @@ async function remoteCommand(vault: MemoryVault, args: ParsedArgs): Promise<void
 }
 
 async function serve(vault: MemoryVault, args: ParsedArgs): Promise<void> {
-  const service = new MaintenanceService(vault);
+  const service = new MaintenanceService(vault, flagBoolean(args, 'suggestions')
+    ? notice => print({ status: 'suggestions', ...notice }) : undefined);
   const handle = await service.start({ host: flagString(args, 'host') ?? '127.0.0.1', port: numberFlag(args, 'port', 0) });
   print({ status: 'serving', host: handle.host, port: handle.port });
   await new Promise<void>((resolveStop) => {
@@ -869,7 +870,7 @@ Usage:
   amem wiki file --file <query-result.json|-> --title TEXT [--page-type query|comparison] [--apply]
   amem wiki lint [--semantic] [--max-pages N]
   amem wiki revoke <page-key> --reason TEXT
-  amem serve [--host 127.0.0.1] [--port 0]
+  amem serve [--host 127.0.0.1] [--port 0] [--suggestions]
   amem web [--port 0] --root PATH
   amem cloud credentials
   amem cloud account-template --id ACCOUNT --broker-root VAULT --sources-config FILE --token-sha256 HASH [--scopes project] [--max-sensitivity internal]
