@@ -120,7 +120,7 @@ test('memory branch reserves a return reason after the last ordinary comment', a
   // Simulate a pre-limit proposal with 200 ordinary comments.
   current.comments.push({ page, text: 'legacy comment', actor: 'human', revision: 1 });
   await store.write(current);
-  const legacy = await reviewer.memoryBranch({ action: 'return', id, revision: 2, page, text: 'please revise' });
+  const legacy = await reviewer.memoryBranch({ action: 'return', id, revision: 2, page, text: String.fromCharCode(1).repeat(2000) });
   assert.ok('preview' in legacy && legacy.comments.length === 201 && legacy.state === 'returned');
 });
 
@@ -130,7 +130,7 @@ test('branch storage can retain a full legacy proposal plus a worst-case escaped
   const value = { id: 'wj-' + '1'.repeat(32), createdAt: new Date().toISOString(), body: '', comments: [] as string[] };
   value.body = 'a'.repeat(5_000_000 - Buffer.byteLength(JSON.stringify(value)));
   await store.write(value);
-  value.comments.push('\\u0001'.repeat(2000));
+  value.comments.push(String.fromCharCode(1).repeat(2000));
   await store.write(value);
   assert.deepEqual(await store.read(value.id), value);
   await assert.rejects(new WikiJobStore(root, vault.encryption).write(value), { code: 'CONTENT_TOO_LARGE' });
