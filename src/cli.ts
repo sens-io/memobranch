@@ -231,10 +231,10 @@ async function main(): Promise<void> {
     }
     case 'debug-recall': {
       const { limit, includeSensitive, includeSecret, semantic } = searchOptions(parsed);
-      const { maxCharacters, maxTokens } = contextBudget(parsed);
-      const file = flagString(parsed, 'receipt');
+      const { maxCharacters, maxTokens, residentShare } = contextBudget(parsed);
+      const file = parsed.flags.has('receipt') ? requiredFlag(parsed, 'receipt') : undefined;
       print(await vault.debugRecall(requiredText(parsed.positionals.join(' '), 'A recall query is required'),
-        { limit, includeSensitive, includeSecret, semantic, maxCharacters, maxTokens, adaptive: flagBoolean(parsed, 'adaptive') },
+        { limit, includeSensitive, includeSecret, semantic, maxCharacters, maxTokens, residentShare, adaptive: flagBoolean(parsed, 'adaptive') },
         file ? await readImportPreview(file) : undefined));
       return;
     }

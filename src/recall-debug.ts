@@ -17,7 +17,7 @@ const receipt = z.object({
   decisions: z.array(decision).max(1000), proof: z.string().length(64)
 }).strict();
 export const debugOptions = z.object({
-  adaptive: z.boolean().optional(), limit: z.number().int().positive().safe().optional(),
+  residentShare: z.number().min(0).max(1).optional(), adaptive: z.boolean().optional(), limit: z.number().int().positive().safe().optional(),
   includeSensitive: z.boolean().optional(), includeSecret: z.boolean().optional(), semantic: z.boolean().optional(),
   maxCharacters: z.number().int().positive().safe().optional(), maxTokens: z.number().int().positive().safe().optional()
 }).strict();
