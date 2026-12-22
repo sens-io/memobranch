@@ -1122,12 +1122,13 @@ export class MemoryVault {
         throw new AgentMemoryError('VALIDATION_FAILED', 'Review the current active memory revision before rating');
       }
       await this.assertEvidenceReferences(meta.evidence, 'review');
-      const lastUsed = nowIso();
+      const ratedAt = nowIso();
+      const lastUsed = outcome === 'helpful' ? ratedAt : (meta.feedback?.lastUsed ?? meta.validatedAt);
       const feedback = { helpful: 0, harmful: 0, ...meta.feedback, lastUsed };
       feedback[outcome]++;
       if (!Number.isSafeInteger(feedback[outcome])) throw new AgentMemoryError('VALIDATION_FAILED', 'Feedback limit reached');
       meta.feedback = feedback;
-      meta.updatedAt = lastUsed;
+      meta.updatedAt = ratedAt;
       meta.revision++;
       await this.writeDocument(memory);
       await this.appendLog('feedback', this.principal, id);

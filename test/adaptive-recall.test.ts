@@ -36,7 +36,16 @@ test('review feedback serializes competing writes and reranks before limiting wi
     assert.ok(rankingFactor(meta, now) > rankingFactor(meta, now + 86400000 * 365));
     assert.equal((await reader.recall('Atlas', { adaptive: true, limit: 1 })).memories[0]?.id, target);
     assert.deepEqual((await vault.recall('Atlas')).memories.map(m => m.id), original);
-    await vault.recordFeedback(target, revision + 1, 'harmful');
+    const negative = await vault.recordFeedback(target, revision + 1, 'harmful');
+    assert.equal(negative.feedback.lastUsed, meta.feedback!.lastUsed);
+    const yearLater = now + 365 * 86400000;
+    assert.ok(rankingFactor({ ...meta, feedback: negative.feedback }, yearLater) < rankingFactor(meta, yearLater));
+    const other = original[0]!;
+    const old = (await vault.get(other)).meta as unknown as MemoryMeta;
+    const firstNegative = await vault.recordFeedback(other, old.revision, 'harmful');
+    assert.equal(firstNegative.feedback.lastUsed, old.validatedAt);
+    assert.ok(rankingFactor({ ...old, feedback: firstNegative.feedback }, yearLater) < rankingFactor(old, yearLater));
+    await vault.recordFeedback(other, old.revision + 1, 'helpful');
     await vault.recordFeedback(target, revision + 2, 'harmful');
     assert.equal((await reader.recall('Atlas', { adaptive: true, limit: 1 })).memories[0]?.id, original[0]);
   } finally { await rm(root, { recursive: true, force: true }); }
