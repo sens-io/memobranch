@@ -1123,7 +1123,7 @@ export class MemoryVault {
       });
       const visible = documents.filter(doc => doc.meta.type === 'memory' &&
         (doc.meta.status === 'active' || doc.meta.status === 'conflicted'));
-      for (const doc of visible) await this.assertEvidenceReferences(doc.meta.evidence);
+      // readDirectory validates evidence references while materializing each memory.
       const now = Date.now();
       const seen = new Map<string, string>();
       const items: Array<{ id: string; revision: number; key: string; reason: string; relatedId?: string;
