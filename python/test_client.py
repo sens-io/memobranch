@@ -37,6 +37,16 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(answer, oversized)
             self.assertEqual(status, {"status": "not_saved", "reason": "too_large"})
             self.assertEqual(calls, ["Atlas"])
+            answer, status = writer.turn("Atlas", lambda *_: "\ud800", capture=True)
+            self.assertEqual(answer, "\ud800")
+            self.assertEqual(status, {"status": "not_saved", "reason": "invalid_unicode"})
+            config_file = root / "agent-memory.json"
+            config = json.loads(config_file.read_text())
+            config["limits"]["maxContentCharacters"] = 1000
+            config_file.write_text(json.dumps(config))
+            answer, status = writer.turn("Atlas", lambda *_: "a" * 1001, capture=True)
+            self.assertEqual(answer, "a" * 1001)
+            self.assertEqual(status, {"status": "not_saved", "reason": "too_large"})
             self.assertFalse(list((root / "evidence").rglob("*.md")))
             def respond(prompt, context):
                 self.assertEqual(context, "")
