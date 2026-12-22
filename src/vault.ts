@@ -1109,6 +1109,53 @@ export class MemoryVault {
     });
   }
 
+  async learningView(view: 'profile' | 'suggestions', options: { offset?: number; limit?: number; includeSensitive?: boolean; includeSecret?: boolean } = {}) {
+    const parsed = z.object({ offset: z.number().int().nonnegative().safe().default(0),
+      limit: z.number().int().min(1).max(100).default(30), includeSensitive: z.boolean().optional(),
+      includeSecret: z.boolean().optional() }).strict().safeParse(options);
+    if (!parsed.success || !['profile', 'suggestions'].includes(view)) {
+      throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid learning view or pagination');
+    }
+    return this.settledRead(async () => {
+      const config = await this.config();
+      const documents = await this.readDirectory<MemoryMeta>('wiki', 'read', {
+        includeSensitive: parsed.data.includeSensitive === true, includeSecret: parsed.data.includeSecret === true,
+      });
+      const visible = documents.filter(doc => doc.meta.type === 'memory' &&
+        (doc.meta.status === 'active' || doc.meta.status === 'conflicted'));
+      for (const doc of visible) await this.assertEvidenceReferences(doc.meta.evidence);
+      const now = Date.now();
+      const seen = new Map<string, string>();
+      const items: Array<{ id: string; revision: number; key: string; reason: string; relatedId?: string;
+        statement?: string; conditions?: string[]; evidence?: string[] }> = [];
+      for (const doc of visible.sort((a, b) => a.meta.id.localeCompare(b.meta.id))) {
+        throwIfCancelled();
+        const m = doc.meta;
+        const ref = { id: m.id, revision: m.revision, key: m.key };
+        const expired = Boolean(m.expiresAt && Date.parse(m.expiresAt) <= now || m.validUntil && Date.parse(m.validUntil) <= now);
+        if (view === 'profile') {
+          if (m.scope === 'user' && m.kind === 'preference' && m.status === 'active' && !expired && factEffectiveAt(m, now)) {
+            items.push({ ...ref, reason: 'preference', statement: candidateStatement(doc.body),
+              conditions: [...m.conditions, ...factValidityConditions(m)], evidence: [...m.evidence] });
+          }
+          continue;
+        }
+        if (expired) { items.push({ ...ref, reason: 'expired' }); continue; }
+        if (!factEffectiveAt(m, now)) continue;
+        if (m.status === 'conflicted') { items.push({ ...ref, reason: 'conflict' }); continue; }
+        if (m.feedback && m.feedback.harmful > m.feedback.helpful) items.push({ ...ref, reason: 'negative-feedback' });
+        if (now - Date.parse(m.validatedAt) >= 90 * 86400000) items.push({ ...ref, reason: 'revalidate' });
+        const identity = JSON.stringify([m.scope, m.kind, m.sensitivity, normalizeStatement(doc.body),
+          m.conditions, m.validFrom, m.validUntil, m.expiresAt]);
+        const relatedId = seen.get(identity);
+        if (relatedId) items.push({ ...ref, reason: 'possible-duplicate', relatedId });
+        else seen.set(identity, m.id);
+      }
+      const offset = parsed.data.offset, limit = Math.min(parsed.data.limit, config.limits.maxResults);
+      return { view, items: items.slice(offset, offset + limit), nextOffset: offset + limit < items.length ? offset + limit : null };
+    });
+  }
+
   async recordFeedback(id: string, expectedRevision: number, outcome: 'helpful' | 'harmful') {
     if (typeof id !== 'string' || !/^mem-[a-f0-9]{12}$/.test(id) || !Number.isSafeInteger(expectedRevision)
         || expectedRevision < 1 || !['helpful', 'harmful'].includes(outcome)) {

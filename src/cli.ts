@@ -218,6 +218,11 @@ async function main(): Promise<void> {
     case 'explain':
       print(await vault.explain(requiredText(parsed.positionals.join(' '), 'A search query is required'), searchOptions(parsed)));
       return;
+    case 'profile':
+    case 'suggestions':
+      print(await vault.learningView(parsed.command, { offset: numberFlag(parsed, 'offset', 0), limit: numberFlag(parsed, 'limit', 30),
+        includeSensitive: flagBoolean(parsed, 'include-sensitive'), includeSecret: flagBoolean(parsed, 'include-secret') }));
+      return;
     case 'feedback': {
       const outcome = requiredPositional(parsed, 1, 'helpful or harmful');
       if (outcome !== 'helpful' && outcome !== 'harmful') throw new Error('Expected helpful or harmful');
@@ -813,6 +818,7 @@ Usage:
   amem forget <memory-id|key> --reason TEXT
   amem erase <memory-id|key> --reason TEXT
   amem search <query> [--semantic] [--include-sensitive] [--include-secret]
+  amem profile | suggestions [--offset N] [--limit N]
   amem feedback <memory-id> helpful|harmful --expected-revision N
   amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
   amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history

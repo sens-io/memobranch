@@ -1,5 +1,16 @@
 ## ADDED Requirements
 
+### Requirement: Read-only profile and cleanup suggestions
+The vault SHALL show only current approved user preferences in the profile and derive review suggestions without promoting or deleting memories.
+
+#### Scenario: Restricted profile
+- **WHEN** a reader requests their vault's profile
+- **THEN** pending, revoked, conflicted, expired, project-scoped and inaccessible records are excluded before pagination
+
+#### Scenario: Cleanup
+- **WHEN** visible memories contain negative feedback, conflicts, stale validation, expired intervals or repeated statements
+- **THEN** suggest review by ID and revision without editing any record
+
 ### Requirement: Review-controlled ranking
 Feedback SHALL be revision-bound and require review permission. Adaptive recall SHALL rank only eligible memories, with bounded effects from usefulness, observed use, confidence and age.
 
