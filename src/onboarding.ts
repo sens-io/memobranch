@@ -66,7 +66,7 @@ export async function previewClientSetup(options: ClientSetupOptions): Promise<C
         openclaw: 'Review the server in OpenClaw Settings → MCP. Gateway tool policies still apply.',
         'claude-code': 'Claude Code may request project trust and approval for this MCP server. Then inspect /mcp or claude mcp get memobranch.',
       }[normalized.client],
-      'This installs MCP tools. Automatic prompt recall and completed-turn capture are available only in the opt-in Harness integration.',
+      'This installs MCP tools. Automatic memory requires separate opt-in configuration.',
       'Model credentials and encryption keys remain in the launching environment and are never copied into this configuration.',
     ],
   };
