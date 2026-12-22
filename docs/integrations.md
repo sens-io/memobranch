@@ -2,6 +2,12 @@
 
 MemoBranch provides a preview-first Claude Code project configuration and automatic memory for DeepSeek Harness. Claude Code receives MCP tools; Harness can additionally retrieve approved memory before each model request and queue completed conversations for review. Automatic behavior is disabled by default.
 
+## OpenClaw setup
+
+Select `openclaw` as the client and supply the host's explicit `--config` path for every operation. Use the preview, revision-bound apply, verify and remove steps below. MemoBranch writes a local stdio entry to [OpenClaw's mcp.servers](https://docs.openclaw.ai/tools/mcp) with read-only access by default. Use a strict JSON file with inline server settings. JSON5 extensions and includes along the server path require manual setup. Keep backups private as they contain the original settings.
+
+Verification starts the generated server directly. The Gateway must have access to the same Node executable, package and vault. Check Settings → MCP for tool availability under the Gateway policy. Setup does not start a Gateway or enable automatic capture.
+
 ## Cursor project setup
 
 Select `cursor` as the setup client from the project root. The default is [Cursor's project MCP file](https://cursor.com/guides/coding-agent-mcp) at `.cursor/mcp.json`. Preview, revision-bound apply, verification and removal use the same steps as Claude Code below. The server uses the Cursor actor and read-only permissions by default. Verification starts the generated MCP server directly. Review the server in Cursor before use. This setup does not enable conversation capture.

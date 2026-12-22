@@ -23,6 +23,29 @@ async function fixture(run: (options: { client: 'claude-code'; configPath: strin
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
+test('OpenClaw uses nested servers and preserves other settings', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, 'openclaw.json');
+  const options = { ...base, client: 'openclaw' as const, configPath };
+  for (const mcp of [null, { servers: [] }, { servers: { $include: 'other.json' } }]) {
+    await writeFile(configPath, JSON.stringify({ mcp }));
+    await assert.rejects(previewClientSetup(options));
+  }
+  const initial = { agents: {}, mcp: { servers: { docs: { command: 'other' } } } };
+  await writeFile(configPath, JSON.stringify(initial));
+  const plan = await previewClientSetup(options);
+  const { revision } = await applyClientSetup(plan);
+  const installed = JSON.parse(await readFile(configPath, 'utf8'));
+  assert.equal(installed.mcpServers, undefined);
+  const entry = installed.mcp.servers.memobranch;
+  assert.equal(entry.transport, 'stdio');
+  assert.equal(entry.type, undefined);
+  assert.equal(entry.env.AMEM_ACTOR_ID, 'openclaw');
+  assert.equal((await verifyClientSetup(options)).connected, true);
+  await assert.rejects(removeClientSetup({ ...base, configPath, expectedRevision: revision }), /ownership/);
+  await removeClientSetup({ ...options, expectedRevision: revision });
+  assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), initial);
+}));
+
 test('Cursor preserves other servers, verifies real MCP and refuses cross-client removal', async () => fixture(async (base, dir) => {
   const configPath = join(dir, '.cursor', 'mcp.json');
   const options = { ...base, client: 'cursor' as const, configPath };

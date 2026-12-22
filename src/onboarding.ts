@@ -9,13 +9,14 @@ import { sha256, withFileLock } from './utils.js';
 import { MemoryVault } from './vault.js';
 
 export interface ClientSetupOptions {
-  client: 'claude-code' | 'cursor';
+  client: 'claude-code' | 'cursor' | 'openclaw';
   configPath: string;
   vaultRoot: string;
   permissions?: 'read' | 'read,write';
 }
 export interface ClientSetupEntry {
-  type: 'stdio';
+  type?: 'stdio';
+  transport?: 'stdio';
   command: string;
   args: string[];
   env: Record<string, string>;
@@ -48,7 +49,7 @@ export async function previewClientSetup(options: ClientSetupOptions): Promise<C
   const config = await new MemoryVault(normalized.vaultRoot).config();
   const current = await readConfig(normalized.configPath);
   const entry = makeEntry(normalized.vaultRoot, config.tenantId, normalized.permissions, normalized.client);
-  const existing = servers(current.json).memobranch;
+  const existing = servers(current.json, normalized.client).memobranch;
   if (existing !== undefined && !same(existing, entry)) fail('A different memobranch server already exists; it will not be overwritten');
   return {
     version: 1, client: normalized.client, configPath: normalized.configPath, vaultRoot: normalized.vaultRoot,
@@ -56,9 +57,11 @@ export async function previewClientSetup(options: ClientSetupOptions): Promise<C
     diagnostics: { vaultReady: true, tenantBound: true, modelConfigured: Boolean(process.env.AMEM_LLM_API_KEY || process.env.OPENAI_API_KEY), automaticMemory: false },
     instructions: [
       'Apply explicitly with the displayed expected revision. Existing configuration is backed up before a change.',
-      normalized.client === 'cursor'
-        ? 'Review the project MCP server in Cursor settings and approve it only for trusted projects.'
-        : 'Claude Code may request project trust and approval for this MCP server. Then inspect /mcp or claude mcp get memobranch.',
+      {
+        cursor: 'Review the project MCP server in Cursor settings and approve it only for trusted projects.',
+        openclaw: 'Review the server in OpenClaw Settings → MCP. Gateway tool policies still apply.',
+        'claude-code': 'Claude Code may request project trust and approval for this MCP server. Then inspect /mcp or claude mcp get memobranch.',
+      }[normalized.client],
       'This installs MCP tools. Automatic prompt recall and completed-turn capture are available only in the opt-in Harness integration.',
       'Model credentials and encryption keys remain in the launching environment and are never copied into this configuration.',
     ],
@@ -84,7 +87,8 @@ export async function applyClientSetup(plan: ClientSetupPlan): Promise<{ applied
       return { applied: false, revision: current.revision, backupPath: state?.backupPath ?? null, statePath };
     }
     if (state) fail('An existing setup ownership record needs inspection before a new installation');
-    const next = { ...current.json, mcpServers: { ...servers(current.json), memobranch: currentPlan.entry } };
+    if (current.revision !== plan.expectedRevision) fail('Client configuration changed; review again');
+    const next = withServers(current.json, options.client, { ...servers(current.json, options.client), memobranch: currentPlan.entry });
     const nextText = renderClientConfig(next);
     const backupPath = current.text === null ? null : `${options.configPath}.memobranch-backup-${randomUUID()}`;
     if (backupPath) await writeFile(backupPath, current.text!, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
@@ -110,11 +114,11 @@ export async function removeClientSetup(options: ClientSetupOptions & { expected
         || state.entry.env?.AMEM_ACTOR_ID !== normalized.client) fail('Setup ownership does not match this client and vault');
     const current = await readConfig(normalized.configPath);
     if (current.revision !== options.expectedRevision) fail('Client configuration changed; review it again before removal');
-    const currentServers = servers(current.json);
+    const currentServers = servers(current.json, normalized.client);
     if (!same(currentServers.memobranch, state.entry)) fail('The installed server was changed; removal requires manual inspection');
     const nextServers = { ...currentServers };
     delete nextServers.memobranch;
-    const next = { ...current.json, mcpServers: nextServers };
+    const next = withServers(current.json, normalized.client, nextServers);
     const text = renderClientConfig(next);
     await replaceChecked(normalized.configPath, current.revision, text);
     await rm(statePath);
@@ -133,7 +137,7 @@ export async function verifyClientSetup(options: ClientSetupOptions): Promise<{ 
 }
 
 function normalize(options: ClientSetupOptions): Required<ClientSetupOptions> {
-  if (options.client !== 'claude-code' && options.client !== 'cursor') fail('Supported clients: claude-code, cursor');
+  if (!['claude-code', 'cursor', 'openclaw'].includes(options.client)) fail('Supported clients: claude-code, cursor, openclaw');
   if (!options.configPath?.trim() || !options.vaultRoot?.trim()) fail('An explicit client config file and vault root are required');
   const permissions = options.permissions ?? 'read';
   if (permissions !== 'read' && permissions !== 'read,write') fail('Setup permissions must be read or read,write');
@@ -142,10 +146,10 @@ function normalize(options: ClientSetupOptions): Required<ClientSetupOptions> {
 
 function makeEntry(vaultRoot: string, tenantId: string, permissions: string, client: ClientSetupOptions['client']): ClientSetupEntry {
   return {
-    type: 'stdio', command: process.execPath,
+    ...(client === 'openclaw' ? { transport: 'stdio' as const } : { type: 'stdio' as const }), command: process.execPath,
     args: [fileURLToPath(new URL('../dist/mcp.js', import.meta.url)), vaultRoot],
     env: {
-      AMEM_VAULT: vaultRoot, AMEM_ACTOR_ID: client, AMEM_ACTOR_NAME: client === 'cursor' ? 'Cursor' : 'Claude Code',
+      AMEM_VAULT: vaultRoot, AMEM_ACTOR_ID: client, AMEM_ACTOR_NAME: { cursor: 'Cursor', openclaw: 'OpenClaw', 'claude-code': 'Claude Code' }[client],
       AMEM_TENANT_ID: tenantId, AMEM_PERMISSIONS: permissions,
       AMEM_ALLOWED_SCOPES: 'user,project,public', AMEM_MAX_SENSITIVITY: 'internal',
     },
@@ -158,7 +162,6 @@ async function readConfig(path: string): Promise<{ text: string | null; json: Re
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { fail('Client configuration is not valid JSON'); }
   if (!isObject(parsed)) fail('Client configuration must be a JSON object');
-  servers(parsed);
   return { text, json: parsed, revision: sha256(text) };
 }
 
@@ -186,10 +189,23 @@ async function readState(path: string): Promise<SetupState | null> {
   return value as unknown as SetupState;
 }
 
-function servers(json: Record<string, unknown>): Record<string, unknown> {
-  const value = json.mcpServers;
+function clawConfig(json: Record<string, unknown>): Record<string, unknown> {
+  if ('$include' in json) fail('Review included OpenClaw settings manually');
+  if (json.mcp === undefined) return {};
+  if (!isObject(json.mcp) || '$include' in json.mcp) fail('Expected inline OpenClaw mcp settings');
+  return json.mcp;
+}
+
+function withServers(json: Record<string, unknown>, client: ClientSetupOptions['client'], entries: Record<string, unknown>) {
+  if (client === 'openclaw') return { ...json, mcp: { ...clawConfig(json), servers: entries } };
+  return { ...json, mcpServers: entries };
+}
+
+function servers(json: Record<string, unknown>, client: ClientSetupOptions['client']): Record<string, unknown> {
+  const value = client === 'openclaw' ? clawConfig(json).servers : json.mcpServers;
   if (value === undefined) return {};
-  if (!isObject(value)) fail('mcpServers must be a JSON object');
+  if (!isObject(value)) fail('MCP server settings must be a JSON object');
+  if (client === 'openclaw' && '$include' in value) fail('Review included OpenClaw servers manually');
   return value;
 }
 
