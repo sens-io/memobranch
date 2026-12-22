@@ -81,6 +81,7 @@
     "@deepseek-ai/schemastery": "^3.18.2",
     "@modelcontextprotocol/server": "^2.3.0",
     "commonmark": "^0.31.2",
+    "smol-toml": "1.9.1",
     "unpdf": "1.7.0",
     "yaml": "^2.8.1",
     "zod": "^4.6.6"
@@ -93,9 +94,15 @@
     "@deepseek-ai/dsh-tools": "^0.1.2-rc.1"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-agent": { "optional": true },
-    "@deepseek-ai/dsh-session": { "optional": true },
-    "@deepseek-ai/dsh-system-prompt": { "optional": true },
+    "@deepseek-ai/dsh-agent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-system-prompt": {
+      "optional": true
+    },
     "@deepseek-ai/cordis": {
       "optional": true
     },

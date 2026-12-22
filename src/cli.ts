@@ -133,9 +133,9 @@ async function main(): Promise<void> {
       const action = parsed.positionals[0] ?? 'preview';
       if (!['preview', 'apply', 'verify', 'remove'].includes(action)) throw new Error('Setup action must be preview, apply, verify, or remove');
       const client = flagString(parsed, 'client') ?? 'claude-code';
-      if (client !== 'claude-code' && client !== 'cursor' && client !== 'openclaw') throw new Error('Supported clients: claude-code, cursor, openclaw');
+      if (client !== 'claude-code' && client !== 'cursor' && client !== 'openclaw' && client !== 'codex') throw new Error('Supported clients: claude-code, cursor, openclaw, codex');
       if (client === 'openclaw') requiredFlag(parsed, 'config');
-      const defaultConfig = client === 'cursor' ? '.cursor/mcp.json' : '.mcp.json';
+      const defaultConfig = { cursor: '.cursor/mcp.json', codex: '.codex/config.toml', 'claude-code': '.mcp.json', openclaw: 'openclaw.json' }[client];
       const permissions = flagString(parsed, 'permissions') ?? 'read';
       if (permissions !== 'read' && permissions !== 'read,write') throw new Error('Setup permissions must be read or read,write');
       const expectedRevision = flagString(parsed, 'expected-revision');
@@ -798,7 +798,7 @@ function help(): string {
 Usage:
   amem init [path] [--name NAME]
   amem config [migrate] | policy | version
-  amem setup [preview|apply|verify|remove] [--client claude-code|cursor|openclaw] [--config PATH] --root VAULT
+  amem setup [preview|apply|verify|remove] [--client claude-code|cursor|openclaw|codex] [--config PATH] --root VAULT
     apply/remove require --expected-revision HASH; --permissions read,write is explicit opt-in
   amem capture <text|-> [--extract] [--scope SCOPE] [--sensitivity LEVEL]
   amem extract <evidence-id>

@@ -1,5 +1,12 @@
 ## ADDED Requirements
 
+### Requirement: Codex project setup
+Codex setup SHALL preserve unrelated TOML settings and comments when installing and removing the tenant-bound MCP server.
+
+#### Scenario: Edited configuration
+- **WHEN** the managed block changes after installation
+- **THEN** removal refuses the changed block while independent additions outside an unchanged block survive removal
+
 ### Requirement: OpenClaw setup
 OpenClaw setup SHALL require an explicit configuration path and manage only the owned mcp.servers.memobranch entry.
 

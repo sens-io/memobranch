@@ -23,6 +23,25 @@ async function fixture(run: (options: { client: 'claude-code'; configPath: strin
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
+test('Codex preserves TOML comments and refuses an edited managed block', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, 'config.toml');
+  const options = { ...base, client: 'codex' as const, configPath };
+  const before = '# keep\n[mcp_servers.other]\ncommand = "other"';
+  await writeFile(configPath, before);
+  await applyClientSetup(await previewClientSetup(options));
+  assert.equal((await verifyClientSetup(options)).connected, true);
+  const installed = await readFile(configPath, 'utf8');
+  assert.match(installed, /\[mcp_servers\.memobranch\.env\]/);
+  await writeFile(configPath, installed.replace('# End MemoBranch', '# Edited'));
+  await assert.rejects(removeClientSetup(await previewClientSetup(options)), /block changed/);
+  const after = '\n[features]\nexample = false\n';
+  await writeFile(configPath, installed + after);
+  await removeClientSetup(await previewClientSetup(options));
+  assert.equal(await readFile(configPath, 'utf8'), before + after);
+  await writeFile(configPath, '[mcp_servers.memobranch]\ncommand = "other"');
+  await assert.rejects(previewClientSetup(options), /will not be overwritten/);
+}));
+
 test('OpenClaw removes only its own empty containers', async () => fixture(async (base, dir) => {
   const configPath = join(dir, 'openclaw.json');
   const options = { ...base, client: 'openclaw' as const, configPath };
