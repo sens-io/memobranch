@@ -4,7 +4,7 @@ These local operations use a two-step review. Run the same action first without 
 
 ## Obsidian
 
-The obsidian export action takes a Wiki page key and --file pointing to a new Markdown file outside the memory vault. The library equivalent is obsidianNote(vault, { action: 'export', key, file }). Add the approval field after review. Existing files are never overwritten. Only public or internal compiled pages are eligible. Exported files are independent plaintext copies. Choose a trusted directory and check Obsidian sync settings first. Revocation cannot recall an exported copy.
+The obsidian export action takes a Wiki page key and --file pointing to a new Markdown file outside the memory vault. The library equivalent is obsidianNote(vault, { action: 'export', key, file }). Add the approval field after review. Existing files are never overwritten. The destination filesystem must support hard links for atomic publication. Paths with leading or trailing whitespace are rejected. Only public or internal compiled pages are eligible. Exported files are independent plaintext copies. Choose a trusted directory and check Obsidian sync settings first. Revocation cannot recall an exported copy.
 
 Edit the note in Obsidian, retaining the first comment line. Generated evidence and related-page lists stay in MemoBranch. Use the return action with the same page key and file to review the full before and after text. The diff can be abbreviated. Leading and trailing whitespace and Windows line endings are normalized. A changed Wiki version requires a fresh export and manual reconciliation.
 

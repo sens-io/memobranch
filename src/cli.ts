@@ -75,6 +75,7 @@ async function main(): Promise<void> {
       const file = requiredFlag(parsed, 'file');
       const approval = parsed.flags.has('approval') ? requiredFlag(parsed, 'approval') : undefined;
       if (parsed.command === 'migrate-agent') {
+        for (const flag of ['scope', 'sensitivity']) if (parsed.flags.has(flag)) requiredFlag(parsed, flag);
         print(await migrateAgentFile(vault, { file, approval, scope: enumFlag(parsed, 'scope', scopes, 'user'),
           sensitivity: enumFlag(parsed, 'sensitivity', sensitivities, 'internal') }));
       } else {

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -94,10 +96,12 @@ test('Obsidian export and edits are revision-bound and require separate Wiki app
   const restricted = new MemoryVault(vault.root, { principal: { ...vault.principal, scopes: ['team'] } });
   await assert.rejects(obsidianNote(restricted, input));
   await assert.rejects(obsidianNote(vault, { ...input, file: join(vault.root, 'inside.md') }));
+  await assert.rejects(obsidianNote(vault, { ...input, file: file + ' ' }), /Invalid note selection/);
   const preview = await obsidianNote(vault, input);
   assert.ok(preview.status === 'preview');
   await assert.rejects(readFile(file), { code: 'ENOENT' });
-  await obsidianNote(vault, { ...input, approval: preview.approval });
+  const writers = await Promise.allSettled([1,2].map(() => obsidianNote(vault, { ...input, approval: preview.approval })));
+  assert.equal(writers.filter(result => result.status === 'fulfilled').length, 1);
   await assert.rejects(obsidianNote(vault, input), /never overwritten/);
   const original = await readFile(file, 'utf8');
   const back = { ...input, action: 'return' as const };
@@ -127,9 +131,16 @@ test('agent migration accepts Markdown, JSON and JSONL only after exact review',
     ['chat.jsonl',rows.map(row => JSON.stringify(row)).join('\n')]] as const) {
     const file = join(dir,name);
     await writeFile(file,text);
+    await assert.rejects(migrateAgentFile(vault, { file: file + ' ' }), /Invalid migration selection/);
     const preview = await migrateAgentFile(vault,{ file });
     assert.ok(preview.status === 'preview');
     const input = { file, approval: preview.approval };
+    if (name === 'AGENTS.md') {
+      for (const flag of ['--scope','--sensitivity']) {
+        await assert.rejects(promisify(execFile)(process.execPath, [join(process.cwd(),'dist/cli.js'),
+          'migrate-agent','--root',vault.root,'--file',file,flag]), /is required/);
+      }
+    }
     await assert.rejects(migrateAgentFile(vault,{ ...input, scope: 'public' }));
     const receipt = await migrateAgentFile(vault,input);
     assert.ok(receipt.status === 'captured' && !receipt.duplicate);

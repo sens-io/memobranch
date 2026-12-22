@@ -1,4 +1,5 @@
-import { lstat, realpath, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { link, lstat, open, realpath, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
@@ -15,7 +16,7 @@ import { WikiProof, stableWikiJson } from './wiki-proof.js';
 import { wikiPageId } from './wiki-schema.js';
 
 const approval = z.string().regex(/^[a-f0-9]{64}$/).optional();
-const file = z.string().trim().min(1).max(4096);
+const file = z.string().min(1).max(4096).refine(value => value === value.trim() && !value.includes('\0'));
 const note = z.object({ action: z.enum(['export','return']), key: z.string().min(1).max(200),
   file, approval }).strict();
 const migration = z.object({ file, approval, scope: z.enum(scopes).default('user'),
@@ -33,6 +34,20 @@ async function destination(vault: MemoryVault, input: string) {
   if (path === root || path.startsWith(root + sep) || !basename(path).trim()) invalid('Select a file outside the memory vault');
   return path;
 }
+async function publish(path: string, markdown: string) {
+  const parent = dirname(path);
+  const temporary = join(parent, '.memobranch-' + randomUUID() + '.tmp');
+  if (await realpath(parent) !== parent) invalid('Destination changed');
+  const handle = await open(temporary, 'wx', 0o600);
+  try {
+    try { await handle.writeFile(markdown); await handle.sync(); }
+    finally { await handle.close(); }
+    throwIfCancelled();
+    if (await realpath(parent) !== parent) invalid('Destination changed');
+    await link(temporary, path);
+  } finally { await unlink(temporary); }
+}
+
 async function read(path: string) {
   const bytes = await readBoundedFile(dirname(path), path);
   const text = new TextDecoder('utf8', { fatal: true }).decode(bytes);
@@ -75,7 +90,7 @@ export async function obsidianNote(vault: MemoryVault, options: z.input<typeof n
     if (approval !== undefined && approval !== token) invalid('Review the current note and destination again');
     throwIfCancelled();
     if (typeof doc.meta.expiresAt === 'string' && Date.parse(doc.meta.expiresAt) <= Date.now()) invalid('Page expired');
-    if (approval && action === 'export') await writeFile(path, markdown, { flag: 'wx', mode: 0o600 });
+    if (approval && action === 'export') await publish(path, markdown);
     return { action, path, key, revision: page.revision, ...resource, approval: token,
       before: action === 'return' ? body : '', after: edited, diff: reviewDiff(action === 'return' ? body : '', edited) };
   }, 'read');
