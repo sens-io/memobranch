@@ -55,6 +55,51 @@ async function fixture(t: TestContext) {
   return { root, llm, vault, source, input, reopen: (principal?: Principal) => new MemoryVault(root, { masterKey: key, llm, ...(principal ? { principal } : {}) }) };
 }
 
+test('memory branches isolate agents, review every page, reject stale approvals and merge explicitly', async t => {
+  const { root, vault, reopen, input } = await fixture(t);
+  const second = await vault.capture({ content: 'SECOND_SOURCE', scope: 'public', sensitivity: 'public', extract: false });
+  const { plan } = await vault.wikiIngest({ evidenceIds: [...input.evidenceIds, second.evidenceId] });
+  assert.ok(plan);
+  const reviewer = reopen(localAdminPrincipal({ id: 'reviewer', name: 'Reviewer' }));
+  const other = reopen(localAdminPrincipal({ id: 'other', name: 'Other' }));
+  const create = { action: 'create', name: 'research', reviewer: 'reviewer', plan };
+  const draft = await vault.memoryBranch(create);
+  const parallel = await other.memoryBranch(create);
+  assert.ok('preview' in draft && 'preview' in parallel);
+  const id = draft.id;
+  const [page, next] = draft.preview.affectedPageKeys;
+  assert.ok(page && next);
+  assert.ok(!(await readFile(join(root, '.amem/memory-branches', id + '.json'), 'utf8')).includes('SECOND_SOURCE'));
+  await assert.rejects(reviewer.memoryBranch({ action: 'show', id }));
+  await assert.rejects(other.memoryBranch({ action: 'show', id }));
+  await vault.memoryBranch({ action: 'submit', id, revision: 1 });
+  const restricted = reopen({ ...reviewer.principal, scopes: ['team'] });
+  await assert.rejects(restricted.memoryBranch({ action: 'show', id }));
+  await reviewer.memoryBranch({ action: 'approve', id, page, revision: 2 });
+  await assert.rejects(reviewer.memoryBranch({ action: 'merge', id, revision: 3 }));
+  await reviewer.memoryBranch({ action: 'return', id, page: next, text: 'please check', revision: 3 });
+  await vault.memoryBranch({ action: 'replace', id, revision: 4, plan });
+  await vault.memoryBranch({ action: 'submit', id, revision: 5 });
+  const race = await Promise.allSettled([reviewer, reopen(reviewer.principal)].map(v =>
+    v.memoryBranch({ action: 'comment', id, page, text: 'ok', revision: 6 })));
+  assert.equal(race.filter(r => r.status === 'fulfilled').length, 1);
+  await reviewer.memoryBranch({ action: 'approve', id, page: next, revision: 7 });
+  await reviewer.memoryBranch({ action: 'approve', id, page, revision: 8 });
+  assert.equal((await vault.wikiCatalog()).length, 0);
+  await assert.rejects(vault.memoryBranch({ action: 'merge', id, revision: 9 }));
+  await assert.rejects(restricted.memoryBranch({ action: 'merge', id, revision: 9 }));
+  await other.memoryBranch({ action: 'submit', id: parallel.id, revision: 1 });
+  await reviewer.memoryBranch({ action: 'approve', id: parallel.id, revision: 2, page });
+  await reviewer.memoryBranch({ action: 'approve', id: parallel.id, revision: 3, page: next });
+  const result = await reviewer.memoryBranch({ action: 'merge', id, revision: 9 });
+  assert.ok('commit' in result && result.commit && result.cleaned);
+  await assert.rejects(reviewer.memoryBranch({ action: 'merge', id: parallel.id, revision: 4 }));
+  await assert.rejects(readFile(join(root, '.amem/memory-branches', id + '.json')), { code: 'ENOENT' });
+  assert.equal((await vault.wikiCatalog()).length, 2);
+  await assert.rejects(other.memoryBranch({ action: 'show', id: parallel.id }));
+  await other.memoryBranch({ action: 'discard', id: parallel.id, revision: 4 });
+});
+
 test('Wiki jobs: persist encrypted proposals across instances without canonical writes, then explicitly apply', async t => {
   const { root, vault, input, llm, reopen } = await fixture(t);
   const head = await vault.git.run(['rev-parse', 'HEAD']);

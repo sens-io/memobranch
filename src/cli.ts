@@ -307,6 +307,12 @@ async function main(): Promise<void> {
     case 'wiki':
       await wikiCommand(vault, parsed);
       return;
+    case 'branch': {
+      const file = requiredFlag(parsed, 'file');
+      if (file === '-') throw new Error('Branch actions require a local JSON file');
+      print(await vault.memoryBranch(await readImportPreview(file)));
+      return;
+    }
     case 'maintenance':
       print(await new MaintenanceService(vault).runOnce());
       return;
@@ -842,6 +848,7 @@ Usage:
     Validation requires a trusted host library callback; export returns files as JSON, never installs or executes.
   amem memory at <ISO> [--key KEY] [--include-unknown] [--offset N] [--limit N]
   amem memory validity <memory-id> --from ISO|unknown --until ISO|unknown --expected-revision N --confirm
+  amem branch --file ACTION.json
   amem doctor | recover | reindex [--semantic] | maintenance
   amem remote set <url> [--name origin] [--branch main] [--push]
   amem remote status | remote sync [--push] | remote remove

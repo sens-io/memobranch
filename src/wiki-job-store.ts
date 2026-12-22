@@ -15,7 +15,7 @@ body: z.string().max(8_000_000) }).strict();
 
 /** Internal runtime store. Every call is made under the canonical vault writer lock. */
 export class WikiJobStore {
-  constructor(private readonly root: string, private readonly encryption: EncryptionManager) {}
+  constructor(private readonly root: string, private readonly encryption: EncryptionManager, private readonly directoryName: 'wiki-jobs' | 'memory-branches' = 'wiki-jobs') {}
 
   async ids(): Promise<string[]> {
     const directory = await this.directory(false);
@@ -104,7 +104,7 @@ export class WikiJobStore {
     if (!(await lstat(this.root)).isDirectory() || (await lstat(this.root)).isSymbolicLink()) throw invalid();
     const parent = join(root, '.amem');
     if (!(await lstat(parent)).isDirectory() || (await lstat(parent)).isSymbolicLink() || await realpath(parent) !== parent) throw invalid();
-    const path = join(parent, 'wiki-jobs');
+    const path = join(parent, this.directoryName);
     if (create) await mkdir(path, { mode: 0o700 }).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; });
     let identity;
     try { identity = await lstat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }

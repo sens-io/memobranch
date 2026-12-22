@@ -1,3 +1,4 @@
+import { memoryBranch } from './memory-branch.js';
 import { rankingFactor } from './adaptive-recall.js';
 import { existsSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -328,6 +329,11 @@ export class MemoryVault {
     }
     return result;
   }
+  async memoryBranch(input: unknown) {
+    return memoryBranch(this, this.encryption, input, action => this.settledRead(action),
+      (plan, check) => this.wikiEngine().apply(plan, check));
+  }
+
   private wikiJobsEngine(): WikiJobs {
     const bound = async (ceiling: WikiJobCeiling, review = false) => {
       const config = await this.config();

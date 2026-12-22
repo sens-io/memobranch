@@ -314,6 +314,8 @@ export class WikiJobs {
 export async function invalidateWikiJobPlans(root: string, encryption: EncryptionManager): Promise<void> {
   // Legacy atomic-memory operations support a vault-directory alias. Resolve
   // that already-authorized vault for cache cleanup; public job paths stay strict.
+  const branches = new WikiJobStore(await realpath(root), encryption, 'memory-branches');
+  for (const id of await branches.ids()) await branches.remove(id);
   const store = new WikiJobStore(await realpath(root), encryption);
   for (const id of await store.ids()) {
     // A prior erasure may have destroyed this key before publishing content-free state.
