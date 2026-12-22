@@ -31,6 +31,32 @@ export const experiencePrepareSchema = z.object({
   sensitivity: z.enum(sensitivities).optional(),
   includeSensitive: z.boolean().optional(), includeSecret: z.boolean().optional(),
 }).strict();
+const lessonSchema = experiencePrepareSchema.omit({ procedure: true, conditions: true, limitations: true }).extend({
+  correction: text(8000), sensitivity: z.enum(sensitivities),
+  traceIds: z.array(evidenceId).min(2).max(20).refine(unique),
+}).strict();
+export type FailureLessonInput = z.infer<typeof lessonSchema>;
+
+function deriveLesson(traces: ExperienceTraceInput[], correction: string) {
+  const [failure, retry, ...examples] = traces;
+  if (!failure || !retry || failure.outcome !== 'failure' || retry.outcome !== 'success' ||
+      failure.taskId !== retry.taskId || failure.runId === retry.runId ||
+      examples.some(t => t.outcome !== 'success') ||
+      !unique([retry, ...examples].map(t => t.taskId))) fail('Expected a failure, successful retry and distinct successful supporting tasks');
+  const removed = failure.actions.filter(action => !retry.actions.includes(action));
+  const added = retry.actions.filter(action => !failure.actions.includes(action));
+  const procedure = [
+    'Observed failure: ' + JSON.stringify(failure.observedResult),
+    'Reported correction: ' + JSON.stringify(correction),
+    'Steps omitted on retry: ' + JSON.stringify(removed),
+    'Steps added on retry: ' + JSON.stringify(added),
+    'Successful sequence:', ...retry.actions.map((action, i) => (i + 1) + '. ' + JSON.stringify(action)),
+    'Verify against observed result: ' + JSON.stringify(retry.observedResult),
+  ].join('\n');
+  return { procedure, conditions: [...new Set([failure.context, retry.context])],
+    limitations: [...new Set(traces.flatMap(t => t.limitations))] };
+}
+
 const sourceSchema = z.object({ id: evidenceId, hash, taskId: identifier, outcome: z.enum(['success', 'failure', 'partial']) }).strict();
 export const experiencePlanSchema = z.object({
   kind: z.literal('experience-plan'), version: z.literal(1), vaultId: identifier, tenantId: identifier, configHash: hash,
@@ -104,7 +130,15 @@ export class ExperienceEngine {
 
   async prepare(input: ExperiencePrepareOptions): Promise<ExperiencePlan> {
     authorize(this.port.principal, 'write');
-    const options = parsed(experiencePrepareSchema, input);
+    return this.prepareSelected(parsed(experiencePrepareSchema, input));
+  }
+
+  async learn(input: FailureLessonInput): Promise<ExperiencePlan> {
+    authorize(this.port.principal, 'write');
+    return this.prepareSelected(parsed(lessonSchema, input));
+  }
+
+  private async prepareSelected(options: ExperiencePrepareOptions | FailureLessonInput): Promise<ExperiencePlan> {
     const result = await this.port.read(async () => {
       const config = await this.port.config(), docs = await this.sources(options.traceIds, options, config.tenantId);
       const traces = docs.map(doc => decoded(experienceTraceSchema, doc, TRACE));
@@ -116,12 +150,13 @@ export class ExperienceEngine {
       const sensitivity = options.sensitivity ?? sensitivities[minimum]!;
       if (sensitivities.indexOf(sensitivity) < minimum) fail('Procedure sensitivity cannot be lower than its sources');
       this.access(scope, sensitivity, options, config.tenantId);
+      const draft = 'correction' in options ? deriveLesson(traces, options.correction) : options;
       const unsigned = {
         kind: 'experience-plan' as const, version: 1 as const, vaultId: config.vaultId, tenantId: config.tenantId,
         configHash: sha256(stableWikiJson(config)), createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 86_400_000).toISOString(), actorId: this.port.principal.id,
-        name: options.name, description: options.description, procedure: options.procedure,
-        conditions: options.conditions, limitations: options.limitations, family: traces[0]!.family, scope, sensitivity,
+        name: options.name, description: options.description, procedure: draft.procedure,
+        conditions: draft.conditions, limitations: draft.limitations, family: traces[0]!.family, scope, sensitivity,
         sources: docs.map((doc, i) => ({ id: doc.meta.id, hash: documentHash(doc), taskId: traces[i]!.taskId, outcome: traces[i]!.outcome })),
       };
       return parsed(experiencePlanSchema, { ...unsigned, proof: await this.port.sign(unsigned) });

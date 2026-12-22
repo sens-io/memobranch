@@ -707,6 +707,10 @@ export class MemoryVault {
     return this.experienceEngine().capture(input, classification);
   }
 
+  async experienceLearn(input: import('./experience.js').FailureLessonInput) {
+    return this.experienceEngine().learn(input);
+  }
+
   async experiencePrepare(options: ExperiencePrepareOptions) {
     return this.experienceEngine().prepare(options);
   }

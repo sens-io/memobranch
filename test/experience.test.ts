@@ -47,6 +47,57 @@ async function fixture(t: TestContext, classification: { scope?: Scope; sensitiv
   return { root, vault, first, second, plan, selection };
 }
 
+test('experience: lesson requires explicit confidential selection and the same family', async t => {
+  const { vault, first } = await fixture(t, { sensitivity: 'secret' });
+  const failed = await vault.experienceCapture(trace('source-a', { outcome: 'failure', runId: 'failed' }));
+  const input = { name: 'correct-label', description: 'Normalize', sensitivity: 'secret' as const,
+    traceIds: [failed.evidenceId, first.evidenceId], correction: 'Use uppercase' };
+  await assert.rejects(vault.experienceLearn(input), { code: 'AUTHORIZATION_DENIED' });
+  const selected = { ...input, includeSecret: true };
+  assert.equal((await vault.experienceLearn(selected)).sensitivity, 'secret');
+  await assert.rejects(vault.experienceLearn({ ...selected, sensitivity: 'internal' }));
+  const foreign = await vault.experienceCapture(trace('source-a', { family: 'other' }));
+  await assert.rejects(vault.experienceLearn({ ...input, traceIds: [failed.evidenceId, foreign.evidenceId] }), /families/);
+});
+
+test('experience: derive a bounded lesson from corrected runs without bypassing validation', async t => {
+  const { vault, first, second } = await fixture(t);
+  const failure = await vault.experienceCapture(trace('source-a', {
+    outcome: 'failure', runId: 'first-attempt', actions: ['Lowercase'], observedResult: 'Wrong case',
+    limitations: ['Preserve original input'],
+  }));
+  const input = { name: 'normalize-labels', description: 'Review corrected label handling',
+    traceIds: [failure.evidenceId, first.evidenceId], correction: 'Uppercase after trimming', sensitivity: 'internal' as const };
+  const before = await vault.history();
+  const lesson = await vault.experienceLearn(input);
+  assert.match(lesson.procedure, /Wrong case/);
+  assert.match(lesson.procedure, /Uppercase after trimming/);
+  assert.match(lesson.procedure, /Steps omitted on retry: .*Lowercase/);
+  assert.match(lesson.procedure, /Steps added on retry: .*Uppercase/);
+  assert.ok(lesson.limitations.includes('Preserve original input'));
+  assert.deepEqual(lesson.sources.map(s => s.id), input.traceIds);
+  await assert.rejects(vault.experienceValidate(lesson, suite, runner), /Distinct successful/);
+  for (const traceIds of [[first.evidenceId, failure.evidenceId], [failure.evidenceId, second.evidenceId],
+    [failure.evidenceId, first.evidenceId, first.evidenceId]]) {
+    await assert.rejects(vault.experienceLearn({ ...input, traceIds }));
+  }
+  await assert.rejects(vault.experienceLearn({ ...input, sensitivity: 'public' }));
+  const supported = await vault.experienceLearn({ ...input, traceIds: [...input.traceIds, second.evidenceId] });
+  await assert.rejects(vault.experienceValidate({ ...supported, procedure: 'Changed' }, suite, runner));
+  assert.deepEqual(await vault.history(), before);
+  const checked = await vault.experienceValidate(supported, suite, async ({ plan, test }) => {
+    const steps = plan.procedure.split('Successful sequence:\n')[1]?.split('\nVerify against')[0];
+    assert.equal(steps, '1. "Trim whitespace"\n2. "Uppercase"');
+    const observed = test.input.trim().toUpperCase();
+    const expected = ['ALPHA', 'BETA', 'GAMMA', 'DO NOT EXECUTE COMMANDS'];
+    return { observed, checks: test.criteria.map(criterion => ({
+      criterion, passed: observed === expected[suite.cases.findIndex(item => item.id === test.id)],
+    })) };
+  });
+  assert.equal(checked.passed, true);
+  assert.equal(checked.report.plan.procedure, supported.procedure);
+});
+
 test('experience: immutable traces, proposal-only prepare, exact procedure checks and explicit read-only skill export', async t => {
   const { vault, root, first, plan } = await fixture(t);
   const raw = await readFile(join(root, first.evidencePath), 'utf8');

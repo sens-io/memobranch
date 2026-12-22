@@ -4,6 +4,14 @@ Development feature: library, CLI, explicit MCP/Harness tools and local Web mana
 Not a claim about real-world agent effectiveness. Core management does not call a
 model or external service; any trusted evaluator's effects are the host's responsibility.
 
+## Learning from a corrected attempt
+
+The library method `experienceLearn` and CLI action `experience learn` accept a lesson input (use a private JSON file via `--file` for the CLI). Supply `name`, `description`, `correction`, `sensitivity` and `traceIds`. Order the IDs as failure, successful retry for the same task with a different run ID, then optional successful examples from distinct tasks in the same family. This order is the caller's account of events. The comparison uses exact action text. It preserves the retry sequence and describes added and omitted steps without claiming causality.
+
+Choose a classification covering the correction and all sources. The draft inherits the sources' scope. Only use corrections permitted in that scope. Use explicit confidential selection where required. The generated conditions include both contexts and the limitations combine all traces. Overlong drafts are refused whole. Review all quoted content as untrusted observations before validation. One successful retry alone cannot qualify a skill. No memory or skill is installed automatically.
+
+## Recording traces
+
 An execution trace records `family`, `taskId`, `runId`, `context`, `actions`,
 `observedResult`, `outcome` (`success`, `failure` or `partial`) and `limitations`.
 These are the caller's observations, **not independently verified facts**. Capture

@@ -269,8 +269,8 @@ async function main(): Promise<void> {
     case 'experience': {
       const args = parsed;
       const action = args.positionals[0];
-      if (!['capture', 'prepare', 'export'].includes(action ?? '')) {
-        throw new Error('Experience actions: capture, prepare, export. Validation requires a trusted host callback through the library; no executable/module path is accepted.');
+      if (!['capture', 'prepare', 'learn', 'export'].includes(action ?? '')) {
+        throw new Error('Experience actions: capture, prepare, learn, export. Validation requires a trusted host callback through the library; no executable/module path is accepted.');
       }
       authorize(vault.principal, action === 'export' ? 'review' : 'write');
       await vault.config();
@@ -296,7 +296,8 @@ async function main(): Promise<void> {
               }));
             } else {
               if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Experience proposal input must be an object');
-              print(await vault.experiencePrepare({ ...value, ...selection } as never));
+              const input = { ...value, ...selection } as never;
+              print(action === 'learn' ? await vault.experienceLearn(input) : await vault.experiencePrepare(input));
             }
           }
         });
@@ -834,6 +835,7 @@ Usage:
   amem import pdf-page <evidence-id> --page 1 --output <new-file.png>
   amem source timeline <source-uri> [--from ISO] [--to ISO] [--offset N] [--limit N]
   amem experience capture --file TRACE.json [--scope project] [--sensitivity internal]
+  amem experience learn --file LESSON.json [--include-sensitive] [--include-secret]
   amem experience prepare --file PROPOSAL.json [--include-sensitive] [--include-secret]
   amem experience export <validation-evidence-id> --confirm [--include-sensitive] [--include-secret]
     Validation requires a trusted host library callback; export returns files as JSON, never installs or executes.
