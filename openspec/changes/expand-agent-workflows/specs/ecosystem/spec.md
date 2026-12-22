@@ -25,3 +25,21 @@ The container SHALL run maintenance without published ports, load a mounted key 
 #### Scenario: Unrelated files
 - **WHEN** a nonempty directory lacks vault configuration
 - **THEN** refuse automatic initialization
+
+### Requirement: Reviewed Obsidian exchange
+The host SHALL preview a bounded local Markdown copy of an authorized Wiki page and require review of the exact edits before preparing a correction.
+
+#### Scenario: Edited note
+- **WHEN** the author confirms the reviewed note against its unchanged Wiki revision
+- **THEN** capture the correction as evidence and return a proposal requiring separate Wiki approval
+
+#### Scenario: Conflicts
+- **WHEN** the note, destination, selection or Wiki revision differs from the preview
+- **THEN** reject confirmation without replacing a file or approving knowledge
+
+### Requirement: Agent memory migration
+The host SHALL migrate Markdown or validated conversation records as evidence after explicit review.
+
+#### Scenario: Repeated migration
+- **WHEN** an identical agent file is confirmed again
+- **THEN** reuse its evidence without creating candidates or approving knowledge

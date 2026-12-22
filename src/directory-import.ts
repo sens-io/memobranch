@@ -171,7 +171,7 @@ export async function scanDirectory(directory: string, allowEmpty = false) {
   return { plan, contents };
 }
 
-async function readBoundedFile(root: string, path: string, maximum = MAX_FILE_BYTES): Promise<Buffer> {
+export async function readBoundedFile(root: string, path: string, maximum = MAX_FILE_BYTES): Promise<Buffer> {
   const canonical = await realpath(path);
   if (canonical !== path || !canonical.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) throw new AgentMemoryError('VALIDATION_FAILED', 'Import source escaped its directory');
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

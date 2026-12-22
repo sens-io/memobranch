@@ -11,6 +11,7 @@ import { startWebServer } from './web.js';
 
 import { VERSION } from './version.js';
 import { runIntegrationSetup } from './integration-cli.js';
+import { migrateAgentFile, obsidianNote } from './note-exchange.js';
 import { syncSources, watchSources } from './source-sync.js';
 import { applyDirectoryImport, previewDirectoryImport, readDirectoryImportPlan, readImportPreview, serializeDirectoryImportPlan } from './directory-import.js';
 import { withOperation } from './operation.js';
@@ -67,6 +68,20 @@ async function main(): Promise<void> {
           expectedRevision: numberFlag(parsed, 'expected-revision', 0),
         }));
       } else throw new Error('Memory action must be at or validity');
+      return;
+    }
+    case 'obsidian':
+    case 'migrate-agent': {
+      const file = requiredFlag(parsed, 'file');
+      const approval = parsed.flags.has('approval') ? requiredFlag(parsed, 'approval') : undefined;
+      if (parsed.command === 'migrate-agent') {
+        print(await migrateAgentFile(vault, { file, approval, scope: enumFlag(parsed, 'scope', scopes, 'user'),
+          sensitivity: enumFlag(parsed, 'sensitivity', sensitivities, 'internal') }));
+      } else {
+        const action = requiredPositional(parsed, 0, 'export or return');
+        if (action !== 'export' && action !== 'return') throw new Error('Expected export or return');
+        print(await obsidianNote(vault, { action, key: requiredPositional(parsed, 1, 'Wiki key'), file, approval }));
+      }
       return;
     }
     case 'import': {
@@ -855,6 +870,8 @@ Usage:
   amem debug-recall <query> [--receipt FILE] [--adaptive] [--limit N] [--max-chars N]
   amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
   amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
+  amem obsidian export|return <page-key> --file NOTE.md [--approval DIGEST]
+  amem migrate-agent --file FILE [--scope user] [--sensitivity internal] [--approval DIGEST]
   amem import sync|watch <directory> [--git] [--confirm] [--interval-ms 30000]
   amem import preview <directory> > import-plan.json
   amem import apply --plan import-plan.json [--scope project] [--sensitivity internal] [--progress]

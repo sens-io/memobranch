@@ -72,7 +72,7 @@ const lintSchema = z.object({ suggestions: z.array(z.object({
   evidenceIds: z.array(z.string().min(1).max(100)).max(100),
   repairs: z.array(wikiPageDraftSchema).min(1).max(40).optional(),
 }).strict()).max(100) }).strict();
-const generatedLinksMarker = '<!-- MEMOBRANCH_WIKI_LINKS -->';
+export const generatedLinksMarker = '<!-- MEMOBRANCH_WIKI_LINKS -->';
 
 export class WikiEngine {
   constructor(private readonly port: WikiPort) {}
