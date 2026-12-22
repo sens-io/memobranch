@@ -43,18 +43,32 @@ function deriveLesson(traces: ExperienceTraceInput[], correction: string) {
       failure.taskId !== retry.taskId || failure.runId === retry.runId ||
       examples.some(t => t.outcome !== 'success') ||
       !unique([retry, ...examples].map(t => t.taskId))) fail('Expected a failure, successful retry and distinct successful supporting tasks');
-  const removed = failure.actions.filter(action => !retry.actions.includes(action));
-  const added = retry.actions.filter(action => !failure.actions.includes(action));
+  function unmatched(actions: string[], other: string[]) {
+    const available = [...other];
+    return actions.filter(action => {
+      const index = available.indexOf(action);
+      if (index < 0) return true;
+      available.splice(index, 1);
+      return false;
+    });
+  }
+  const removed = unmatched(failure.actions, retry.actions);
+  const added = unmatched(retry.actions, failure.actions);
+  const contexts = [...new Set([failure.context, retry.context])];
+  const limits = [...new Set(traces.flatMap(t => t.limitations))];
   const procedure = [
     'Observed failure: ' + JSON.stringify(failure.observedResult),
     'Reported correction: ' + JSON.stringify(correction),
+    'Failed sequence: ' + JSON.stringify(failure.actions),
     'Steps omitted on retry: ' + JSON.stringify(removed),
     'Steps added on retry: ' + JSON.stringify(added),
     'Successful sequence:', ...retry.actions.map((action, i) => (i + 1) + '. ' + JSON.stringify(action)),
     'Verify against observed result: ' + JSON.stringify(retry.observedResult),
   ].join('\n');
-  return { procedure, conditions: [...new Set([failure.context, retry.context])],
-    limitations: [...new Set(traces.flatMap(t => t.limitations))] };
+  if (contexts.some(value => value.length > 2000) || limits.length > 20 || procedure.length > 100000) {
+    fail('Lesson exceeds signed plan limits. Use contexts up to 2000 characters, up to 20 distinct limitations and a procedure up to 100000 characters');
+  }
+  return { procedure, conditions: contexts, limitations: limits };
 }
 
 const sourceSchema = z.object({ id: evidenceId, hash, taskId: identifier, outcome: z.enum(['success', 'failure', 'partial']) }).strict();

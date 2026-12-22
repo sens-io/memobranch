@@ -63,16 +63,18 @@ test('experience: lesson requires explicit confidential selection and the same f
 test('experience: derive a bounded lesson from corrected runs without bypassing validation', async t => {
   const { vault, first, second } = await fixture(t);
   const failure = await vault.experienceCapture(trace('source-a', {
-    outcome: 'failure', runId: 'first-attempt', actions: ['Lowercase'], observedResult: 'Wrong case',
+    outcome: 'failure', runId: 'first-attempt', actions: ['Lowercase', 'Trim whitespace', 'Trim whitespace'], observedResult: 'Wrong case',
     limitations: ['Preserve original input'],
   }));
   const input = { name: 'normalize-labels', description: 'Review corrected label handling',
     traceIds: [failure.evidenceId, first.evidenceId], correction: 'Uppercase after trimming', sensitivity: 'internal' as const };
+  const long = await vault.experienceCapture(trace('source-a', { outcome: 'failure', runId: 'long', context: 'x'.repeat(2001) }));
   const before = await vault.history();
   const lesson = await vault.experienceLearn(input);
   assert.match(lesson.procedure, /Wrong case/);
   assert.match(lesson.procedure, /Uppercase after trimming/);
-  assert.match(lesson.procedure, /Steps omitted on retry: .*Lowercase/);
+  assert.ok(lesson.procedure.includes('Steps omitted on retry: ["Lowercase","Trim whitespace"]'));
+  await assert.rejects(vault.experienceLearn({ ...input, traceIds: [long.evidenceId, first.evidenceId] }), /signed plan limits/);
   assert.match(lesson.procedure, /Steps added on retry: .*Uppercase/);
   assert.ok(lesson.limitations.includes('Preserve original input'));
   assert.deepEqual(lesson.sources.map(s => s.id), input.traceIds);
