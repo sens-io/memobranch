@@ -122,6 +122,7 @@ export interface CandidateMeta {
 }
 
 export interface MemoryMeta {
+  feedback?: { helpful: number; harmful: number; lastUsed: string };
   id: string;
   type: 'memory';
   createdAt: string;

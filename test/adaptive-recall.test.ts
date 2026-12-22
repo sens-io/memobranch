@@ -1,0 +1,43 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { MemoryVault } from '../src/vault.js';
+import { principalFromEnv } from '../src/policy.js';
+import { rankingFactor } from '../src/adaptive-recall.js';
+import type { MemoryMeta } from '../src/types.js';
+
+test('review feedback serializes competing writes and reranks before limiting without deleting content', async () => {
+  await mkdir('.scratch', { recursive: true });
+  const root = await mkdtemp(resolve('.scratch/feedback-'));
+  try {
+    const vault = new MemoryVault(root);
+    await vault.initialize('feedback');
+    for (const label of ['blue', 'pink']) {
+      const candidate = await vault.propose({ key: label, kind: 'fact', statement: 'Atlas color ' + label,
+        scope: 'project', sensitivity: 'internal', confidence: 1, explicit: true, conditions: [], tags: [] });
+      await vault.approve(candidate.id);
+    }
+    const original = (await vault.recall('Atlas')).memories.map(m => m.id);
+    assert.equal(original.length, 2);
+    const target = original[1]!;
+    const before = await vault.get(target);
+    const revision = Number(before.meta.revision);
+    const reader = new MemoryVault(root, { principal: principalFromEnv({ AMEM_TENANT_ID: (await vault.config()).tenantId }) });
+    await assert.rejects(reader.recordFeedback(target, revision, 'helpful'));
+    const outcomes = await Promise.allSettled([vault, new MemoryVault(root)].map(v => v.recordFeedback(target, revision, 'helpful')));
+    assert.equal(outcomes.filter(r => r.status === 'fulfilled').length, 1);
+    const after = await vault.get(target);
+    assert.equal(after.body, before.body);
+    const meta = after.meta as unknown as MemoryMeta;
+    assert.equal(meta.feedback?.helpful, 1);
+    assert.equal(meta.revision, revision + 1);
+    const now = Date.parse(meta.feedback!.lastUsed);
+    assert.ok(rankingFactor(meta, now) > rankingFactor(meta, now + 86400000 * 365));
+    assert.equal((await reader.recall('Atlas', { adaptive: true, limit: 1 })).memories[0]?.id, target);
+    assert.deepEqual((await vault.recall('Atlas')).memories.map(m => m.id), original);
+    await vault.recordFeedback(target, revision + 1, 'harmful');
+    await vault.recordFeedback(target, revision + 2, 'harmful');
+    assert.equal((await reader.recall('Atlas', { adaptive: true, limit: 1 })).memories[0]?.id, original[0]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

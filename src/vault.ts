@@ -1,3 +1,4 @@
+import { rankingFactor } from './adaptive-recall.js';
 import { existsSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { lstat, mkdir, readFile, readdir, rm } from 'node:fs/promises';
@@ -1108,12 +1109,51 @@ export class MemoryVault {
     });
   }
 
-  async recall(query: string, options: SearchOptions & ContextBudgetOptions = {}): Promise<RecallResult> {
+  async recordFeedback(id: string, expectedRevision: number, outcome: 'helpful' | 'harmful') {
+    if (typeof id !== 'string' || !/^mem-[a-f0-9]{12}$/.test(id) || !Number.isSafeInteger(expectedRevision)
+        || expectedRevision < 1 || !['helpful', 'harmful'].includes(outcome)) {
+      throw new AgentMemoryError('VALIDATION_FAILED', 'Expected a memory ID, revision and helpful or harmful outcome');
+    }
+    const changed = await this.withMutation('review', this.principal, 'feedback', 'memory: record feedback', async () => {
+      const memory = await this.findOneMemory(id, 'review');
+      const meta = memory.meta;
+      if (meta.id !== id || meta.revision !== expectedRevision || meta.status !== 'active' || !factEffectiveAt(meta)
+          || (meta.expiresAt && Date.parse(meta.expiresAt) <= Date.now())) {
+        throw new AgentMemoryError('VALIDATION_FAILED', 'Review the current active memory revision before rating');
+      }
+      await this.assertEvidenceReferences(meta.evidence, 'review');
+      const lastUsed = nowIso();
+      const feedback = { helpful: 0, harmful: 0, ...meta.feedback, lastUsed };
+      feedback[outcome]++;
+      if (!Number.isSafeInteger(feedback[outcome])) throw new AgentMemoryError('VALIDATION_FAILED', 'Feedback limit reached');
+      meta.feedback = feedback;
+      meta.updatedAt = lastUsed;
+      meta.revision++;
+      await this.writeDocument(memory);
+      await this.appendLog('feedback', this.principal, id);
+      return { memoryId: id, revision: meta.revision, feedback };
+    });
+    return { ...changed.value, commit: changed.commit };
+  }
+
+  async recall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean } = {}): Promise<RecallResult> {
     const requested = options.maxCharacters ?? 12_000;
     if (!Number.isSafeInteger(requested) || requested < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Recall character budget must be a positive integer');
     return this.settledRead(async () => {
       const config = await this.config();
-      const records = await this.recallRecords(query, options);
+      const records = await this.recallRecords(query, options.adaptive === true ? { ...options, limit: config.limits.maxResults } : options);
+      if (options.adaptive === true) {
+        const now = Date.now();
+        for (const record of records) {
+          if (record.document.meta.type === 'memory') {
+            record.hit = { ...record.hit, score: record.hit.score * rankingFactor(record.document.meta, now) };
+          }
+        }
+        records.sort((a, b) => b.hit.score - a.hit.score);
+        const limit = options.limit ?? 8;
+        if (!Number.isSafeInteger(limit) || limit < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid adaptive recall limit');
+        records.splice(limit);
+      }
       const packed = packContext(records.map(({ record }) => ({ id: record.id, section: 'retrieved', text: JSON.stringify(record) })),
         { ...options, maxCharacters: Math.min(requested, config.limits.maxContextCharacters) });
       const selected = new Set(packed.selected.map(block => block.id));

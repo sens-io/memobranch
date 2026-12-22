@@ -1,3 +1,4 @@
+import { feedbackSchema } from './adaptive-recall.js';
 import { AgentMemoryError } from './errors.js';
 import { assertEvidenceDocument } from './evidence.js';
 import { assertFactValidity } from './effective-time.js';
@@ -66,6 +67,7 @@ function assertMemoryDocument(document: MarkdownDocument<Record<string, unknown>
   stringArray(meta, 'conditions', path);
   stringArray(meta, 'tags', path);
   positiveInteger(meta, 'revision', path);
+  if (meta.feedback !== undefined && !feedbackSchema.safeParse(meta.feedback).success) fail(path, 'invalid memory feedback');
   assertFactValidity(meta);
   optionalIsoDate(meta, 'expiresAt', path);
   optionalStringArray(meta, 'supersedes', path);

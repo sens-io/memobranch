@@ -218,9 +218,15 @@ async function main(): Promise<void> {
     case 'explain':
       print(await vault.explain(requiredText(parsed.positionals.join(' '), 'A search query is required'), searchOptions(parsed)));
       return;
+    case 'feedback': {
+      const outcome = requiredPositional(parsed, 1, 'helpful or harmful');
+      if (outcome !== 'helpful' && outcome !== 'harmful') throw new Error('Expected helpful or harmful');
+      print(await vault.recordFeedback(requiredPositional(parsed, 0, 'memory ID'), numberFlag(parsed, 'expected-revision', NaN), outcome));
+      return;
+    }
     case 'recall':
       print(await vault.recall(requiredText(parsed.positionals.join(' '), 'A recall query is required'), {
-        ...searchOptions(parsed), ...contextBudget(parsed),
+        ...searchOptions(parsed), ...contextBudget(parsed), adaptive: flagBoolean(parsed, 'adaptive'),
       }));
       return;
     case 'context': {
@@ -807,7 +813,8 @@ Usage:
   amem forget <memory-id|key> --reason TEXT
   amem erase <memory-id|key> --reason TEXT
   amem search <query> [--semantic] [--include-sensitive] [--include-secret]
-  amem recall <query> [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
+  amem feedback <memory-id> helpful|harmful --expected-revision N
+  amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
   amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
   amem import preview <directory> > import-plan.json
   amem import apply --plan import-plan.json [--scope project] [--sensitivity internal] [--progress]
