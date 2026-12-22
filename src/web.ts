@@ -10,6 +10,7 @@ import { memoryKinds, scopes, sensitivities } from './types.js';
 import { MemoryVault, type MemoryVaultOptions } from './vault.js';
 import { webHtml, webCss, webScript } from './web-ui.js';
 import { mergeOptionsSchema } from './wiki-merge.js';
+import { graphInput } from './wiki-graph.js';
 import { wikiIntegrationToolSchema, wikiSnapshotToolSchema } from './wiki-tool.js';
 import { experiencePlanSchema, experienceSuiteSchema, type ExperienceRunner } from './experience.js';
 import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema } from './experience-tool.js';
@@ -83,6 +84,7 @@ const routes: Record<string, Route> = {
   settings: route('read', empty, vault => vault.settings()),
   'settings-save': route('admin', z.object({ values: settingsSchema, revision: z.string().regex(/^[a-f0-9]{64}$/), ...confirmed }).strict(),
     (vault, data) => vault.updateSettings(data.values, data.revision)),
+  'wiki-graph': route('read', graphInput, (vault, data) => vault.wikiGraph(data)),
   catalog: route('read', empty, vault => vault.wikiCatalog()),
   'wiki-snapshot': route('read', wikiSnapshotToolSchema, (vault, data) => vault.wikiSnapshot(data)),
   'wiki-observe': route('write', availabilityObserveSchema, (vault, data) => vault.wikiObserveAvailability(data)),

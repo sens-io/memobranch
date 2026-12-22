@@ -14,3 +14,14 @@ The vault SHALL explain actual recall decisions and replay a signed record under
 #### Scenario: Invalid receipt
 - **WHEN** the actor, vault, query or signed decisions do not match
 - **THEN** refuse replay before retrieval
+
+### Requirement: Knowledge impact and history
+The vault SHALL show visible incoming and outgoing links and version dependencies without changing canonical data. The console SHALL support refocusing and selecting a historical dependency graph by date or commit.
+
+#### Scenario: Cyclic links
+- **WHEN** a reader inspects an authorized page with cyclic references
+- **THEN** report each visible page once with shortest distances and changes to required revisions
+
+#### Scenario: Timeline
+- **WHEN** a reader chooses an earlier version
+- **THEN** reauthorize the requested snapshot and display its historical support graph with the selected Git commit

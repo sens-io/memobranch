@@ -229,6 +229,10 @@ async function main(): Promise<void> {
       print(await vault.recordFeedback(requiredPositional(parsed, 0, 'memory ID'), numberFlag(parsed, 'expected-revision', NaN), outcome));
       return;
     }
+    case 'impact':
+      print(await vault.wikiGraph({ key: requiredPositional(parsed, 0, 'Wiki page key'),
+        ...(parsed.flags.has('at') ? { at: requiredFlag(parsed, 'at') } : {}) }));
+      return;
     case 'debug-recall': {
       const { limit, includeSensitive, includeSecret, semantic } = searchOptions(parsed);
       const { maxCharacters, maxTokens, residentShare } = contextBudget(parsed);
@@ -837,6 +841,7 @@ Usage:
   amem search <query> [--semantic] [--include-sensitive] [--include-secret]
   amem profile | suggestions [--offset N] [--limit N]
   amem feedback <memory-id> helpful|harmful --expected-revision N
+  amem impact <page-key> [--at ISO_TIMESTAMP]
   amem debug-recall <query> [--receipt FILE] [--adaptive] [--limit N] [--max-chars N]
   amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
   amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history

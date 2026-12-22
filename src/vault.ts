@@ -1,4 +1,5 @@
 import { memoryBranch } from './memory-branch.js';
+import { inspectGraph, graphInput } from './wiki-graph.js';
 import { inspectRecall, debugOptions, type RecallDecision } from './recall-debug.js';
 import { rankingFactor } from './adaptive-recall.js';
 import { existsSync } from 'node:fs';
@@ -140,6 +141,30 @@ export class MemoryVault {
   }
 
   async wikiCatalog() { return this.wikiEngine().catalog(); }
+  async wikiGraph(options: z.input<typeof graphInput>) {
+    const input = graphInput.safeParse(options);
+    if (!input.success) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid Wiki graph request');
+    const { key, at, commit } = input.data;
+    if (at && commit) throw new AgentMemoryError('VALIDATION_FAILED', 'Choose one historical selector');
+    if (at !== undefined || commit !== undefined) {
+      const { snapshot, validate } = await this.wikiSnapshotWithValidation(at !== undefined ? { at, pageKeys: [key] } : { commit: commit!, pageKeys: [key] });
+      const graph = inspectGraph(snapshot.pages, key);
+      validate();
+      return { ...graph, mode: 'historical-support' as const, commit: snapshot.commit, selection: snapshot.selection };
+    }
+    return this.settledRead(async () => {
+      const pages = await this.wikiEngine().referencePages({});
+      const focus = pages.find(p => (p.meta.type === 'memory' ? 'legacy:' + p.meta.id : p.meta.key) === key);
+      if (!focus) throw new AgentMemoryError('NOT_FOUND', 'Wiki page unavailable');
+      const log = await this.git.run(['log', '--first-parent', '-50', '--format=%H %cI', '--', focus.path]);
+      const timeline = log.split('\n').filter(Boolean).map(line => {
+        const [hash, time] = line.split(' ');
+        return { commit: hash!, committedAt: time! };
+      }).reverse();
+      return { timeline, ...inspectGraph(pages.filter(p => p.meta.type !== 'memory' || factEffectiveAt(p.meta)), key),
+        mode: 'current' as const };
+    });
+  }
   async wikiSnapshot(options: WikiSnapshotOptions | WikiDatedSnapshotOptions): Promise<WikiSnapshot> {
     const result = await this.readWikiSnapshot(options); result.validate(); return result.snapshot;
   }

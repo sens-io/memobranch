@@ -42,6 +42,32 @@ async function call(handle: WebHandle, operation: string, data: unknown = {}, ex
   return { status: response.status, body: await response.json() as { result: any; error?: { code: string } } };
 }
 
+test('Web impact graph traverses cycles and selects authorized time slices without page text', async t => {
+  const example = await datedFixture(t);
+  const { vault, llm, versions } = example;
+  const handle = await startWebServer(vault.root, { llm, masterKey: '85'.repeat(32) });
+  example.cleanup.push(() => handle.stop());
+  const head = await vault.git.run(['rev-parse','HEAD']);
+  const current = await call(handle, 'wiki-graph', { key: datedKey });
+  assert.equal(current.status, 200);
+  const graph = current.body.result;
+  assert.equal(graph.timeline.length, 2);
+  assert.equal(graph.timeline[0].commit, versions[0]!.commit);
+  assert.equal(graph.nodes[0].revision, 2);
+  assert.equal(graph.nodes[0].impact, null);
+  assert.ok(graph.nodes.some((n: { impact: number }) => n.impact === 1));
+  assert.doesNotMatch(JSON.stringify(graph), /DATED_WIKI_|evidence\//);
+  for (const selector of [{ at: example.input.at }, { commit: graph.timeline[0].commit }]) {
+    const response = await call(handle, 'wiki-graph', { key: datedKey, ...selector });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.result.mode, 'historical-support');
+    assert.equal(response.body.result.nodes[0].revision, 1);
+    assert.equal(response.body.result.commit, versions[0]!.commit);
+  }
+  assert.notEqual((await call(handle, 'wiki-graph', { key: datedKey, at: example.input.at, commit: head })).status, 200);
+  assert.equal(await vault.git.run(['rev-parse','HEAD']), head);
+});
+
 test('Web dated comparison: resolve once, pin the real hash for preparation and approve separately without rewriting sources',async t=>{
   const example=await datedFixture(t),{vault,llm,versions}=example,handle=await startWebServer(vault.root,{llm,masterKey:'85'.repeat(32)});example.cleanup.push(()=>handle.stop());
   const head=await vault.git.run(['rev-parse','HEAD']),count=example.calls(),sources=await Promise.all(versions.map(version=>readFile(join(vault.root,version.evidencePath))));

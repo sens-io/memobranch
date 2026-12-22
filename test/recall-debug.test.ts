@@ -40,7 +40,9 @@ test('debug recall matches real retrieval and replays only currently authorized 
   await assert.rejects(cli('--resident-share', '2'), /Invalid debug recall options/);
   const file = resolve(root, '.amem/replay.json');
   await writeFile(file, JSON.stringify(JSON.parse((await cli()).stdout).receipt));
-  assert.equal(JSON.parse((await cli('--receipt', file)).stdout).comparison.length, 3);
+  const comparison = JSON.parse((await cli('--receipt', file)).stdout).comparison;
+  assert.equal(comparison.length, 3);
+  for (const row of comparison) assert.deepEqual(row.previous, row.current);
   const different = await mkdtemp(resolve('.scratch/other-debug-'));
   t.after(() => rm(different, { recursive: true, force: true }));
   const foreign = new MemoryVault(different);
