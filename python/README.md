@@ -6,4 +6,6 @@ Client(root, library=library, tenant=tenant) reads approved project and public c
 
 Client.turn(prompt, respond) calls the synchronous respond(prompt, context) callback and returns (answer, receipt). Treat context as reference data. Only use a callback authorized to receive that context. Capture requires both write=True on construction and capture=True on the turn. A successful turn stores the complete prompt and answer as internal project evidence. Do not opt in for sensitive conversations. Explicit capture(text) uses the same evidence policy. No automatic extraction or approval occurs.
 
-The 60 second timeout applies to each bridge invocation, not the callback. On write interruption check vault history before retrying. If saving fails after the callback completes, the exception propagates and no answer is returned. Do not automatically repeat callbacks with side effects.
+If the encoded pair exceeds 200000 UTF-8 bytes or the vault content limit, turn returns the complete answer and a receipt with status `not_saved` and reason `too_large`. Invalid Unicode in the reply produces `invalid_unicode`. No partial evidence is saved. Check for an evidenceId before treating a receipt as a successful save.
+
+The 60 second timeout applies to each bridge invocation. On write interruption check vault history before retrying. Other save errors propagate. Do not automatically repeat callbacks with side effects.

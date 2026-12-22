@@ -28,6 +28,15 @@ class ClientTest(unittest.TestCase):
             with self.assertRaises(ZeroDivisionError):
                 writer.turn("Atlas", lambda *_: 1 / 0, capture=True)
             self.assertEqual(writer.turn("Atlas", lambda *_: "测试"), ("测试", None))
+            oversized = "答" * 70000
+            calls = []
+            def long_reply(prompt, context):
+                calls.append(prompt)
+                return oversized
+            answer, status = writer.turn("Atlas", long_reply, capture=True)
+            self.assertEqual(answer, oversized)
+            self.assertEqual(status, {"status": "not_saved", "reason": "too_large"})
+            self.assertEqual(calls, ["Atlas"])
             self.assertFalse(list((root / "evidence").rglob("*.md")))
             def respond(prompt, context):
                 self.assertEqual(context, "")

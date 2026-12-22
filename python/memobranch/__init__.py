@@ -58,5 +58,18 @@ class Client:
         answer = respond(prompt, self.recall(prompt)["text"])
         if not isinstance(answer, str) or not answer.strip():
             raise ValueError("Expected a completed text response")
-        receipt = self.capture(json.dumps([prompt, answer], ensure_ascii=False)) if capture else None
+        if not capture:
+            return answer, None
+        payload = json.dumps([prompt, answer], ensure_ascii=False)
+        try:
+            if len(payload.encode()) > 200000:
+                return answer, {"status": "not_saved", "reason": "too_large"}
+        except UnicodeEncodeError:
+            return answer, {"status": "not_saved", "reason": "invalid_unicode"}
+        try:
+            receipt = self.capture(payload)
+        except MemoryErrorResponse as exc:
+            if exc.args == ("CONTENT_TOO_LARGE",):
+                return answer, {"status": "not_saved", "reason": "too_large"}
+            raise
         return answer, receipt
