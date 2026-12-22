@@ -101,7 +101,7 @@ test('strategy costs include failed requests and unknown usage remains unknown',
     { strategy: 'none', calls: [paid], status: 'fail', expectedStatus: 'answer', answer: { status: 'insufficient' } },
     { strategy: 'wiki', calls: [paid, paid], status: 'fail', expectedStatus: 'conflict', answer: { status: 'answer' } },
     { strategy: 'wiki', calls: [paid], status: 'error', expectedStatus: 'answer' },
-    { strategy: 'lexical', calls: [paid, { provider: true, tokens: null, costUsd: null }], status: 'error', expectedStatus: 'insufficient' }
+    { strategy: 'lexical', calls: [paid, { provider: true, status: 'error', tokens: null, costUsd: null }], status: 'error', expectedStatus: 'insufficient' }
   ], ['none','wiki','lexical']);
   assert.equal(none.falseRefusals, 1);
   assert.equal(wiki.unsupportedAnswers, 1);
@@ -109,7 +109,7 @@ test('strategy costs include failed requests and unknown usage remains unknown',
   assert.equal(wiki.usage.input, 27);
   assert.equal(wiki.usage.output, 12);
   assert.ok(Math.abs(wiki.usage.costUsd - 0.009) < 1e-10);
-  assert.deepEqual(lexical.usage, { requests: 2, input: null, output: null, costUsd: null });
+  assert.deepEqual(lexical.usage, { requests: 2, errors: 1, input: null, output: null, costUsd: null });
   assert.equal(lexical.refusalPassed, 0);
 });
 

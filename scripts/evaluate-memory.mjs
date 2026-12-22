@@ -268,7 +268,7 @@ export function summarize(results, selectedStrategies) {
     const calls = rows.flatMap(row => row.calls ?? []).filter(call => call.provider);
     const measured = calls.length > 0 && calls.every(call => call.tokens != null);
     const priced = calls.length > 0 && calls.every(call => Number.isFinite(call.costUsd));
-    const usage = { requests: calls.length,
+    const usage = { requests: calls.length, errors: calls.filter(call => call.status === 'error').length,
       input: measured ? calls.reduce((sum, call) => sum + call.tokens.input, 0) : null,
       output: measured ? calls.reduce((sum, call) => sum + call.tokens.output, 0) : null,
       costUsd: priced ? calls.reduce((sum, call) => sum + call.costUsd, 0) : null };
@@ -289,9 +289,9 @@ export function renderMarkdown(report) {
     '| Strategy | Cases | Pass | Fail | Error | Budget skipped | Refusals passed / cases | Mean query ms |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ...report.summary.map((row) => `| ${row.strategy} | ${row.total} | ${row.pass} | ${row.fail} | ${row.error} | ${row['budget-skipped']} | ${row.refusalPassed} / ${row.refusalCases} | ${row.meanQueryLatencyMs ?? 'unavailable'} |`), '',
-    '| Strategy | Requests | Input tokens | Output tokens | USD | False refusals | Answers when refusal expected |',
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
-    ...report.summary.map(row => '| ' + [row.strategy, row.usage.requests, row.usage.input ?? 'unknown', row.usage.output ?? 'unknown',
+    '| Strategy | Requests | Provider errors | Input tokens | Output tokens | USD | False refusals | Answers when refusal expected |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    ...report.summary.map(row => '| ' + [row.strategy, row.usage.requests, row.usage.errors, row.usage.input ?? 'unknown', row.usage.output ?? 'unknown',
       row.usage.costUsd ?? 'unknown', row.falseRefusals, row.unsupportedAnswers].join(' | ') + ' |'), '',
     `Provider HTTP requests: ${report.usage.requests}; completed: ${report.usage.completed}; errors: ${report.usage.errors}. Actual tokens: ${report.usage.tokens == null ? 'unavailable (at least one response omitted usage, or no paid provider was used)' : JSON.stringify(report.usage.tokens)}.`,
     `Cost (USD): ${report.usage.costUsd == null ? 'unavailable; no fabricated zero or assumed provider price' : report.usage.costUsd}. Price source: ${report.usage.priceSource}.`,

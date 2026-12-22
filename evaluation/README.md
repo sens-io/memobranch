@@ -57,7 +57,7 @@ The report records actual attempted HTTP calls, operation, latency, success/erro
 
 ## Per-strategy usage
 
-Each summary row includes provider request count, input and output token totals and cost in USD. Failed requests count. Missing usage makes the affected strategy's token totals unknown. Missing prices or an unpriced request make its cost unknown. Fixture calls do not count as provider requests. False refusals count conflict or insufficient responses on answerable cases. Unsupported answers count assertions where a refusal was required. Errors and skipped cases remain separate.
+Each summary row includes provider request count, input and output token totals and cost in USD. Failed requests count. Provider errors count failed model calls independently of case-level setup and query errors. Refusal cases include all scenarios requiring refusal, including skipped and failed runs. Only passing cases count toward refusal passes. Missing usage makes the affected strategy's token totals unknown. Missing prices or an unpriced request make its cost unknown. Fixture calls do not count as provider requests. False refusals count conflict or insufficient responses on answerable cases. Unsupported answers count assertions where a refusal was required. Errors and skipped cases remain separate.
 
 ## Assertions and incomplete work
 
