@@ -185,7 +185,11 @@ function editCodex(text: string, entry: ClientSetupEntry, remove: boolean): stri
   let result: string;
   if (remove) {
     if (text.split(block).length !== 2) fail('Managed Codex block changed; inspect manually');
-    result = text.replace(block, '');
+    const offset = text.indexOf(block);
+    const before = text.slice(0, offset);
+    const after = text.slice(offset + block.length);
+    const needsSeparator = before && after && !before.endsWith('\n') && !/^\r?\n/.test(after);
+    result = before + (needsSeparator ? '\n' : '') + after;
     delete map.memobranch;
     if (!Object.keys(map).length && !Object.hasOwn(codexConfig(result), 'mcp_servers')) delete expected.mcp_servers;
   } else {

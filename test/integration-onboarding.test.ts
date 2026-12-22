@@ -23,6 +23,16 @@ async function fixture(run: (options: { client: 'claude-code'; configPath: strin
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
+test('Codex keeps a separator before settings appended directly after installation', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, 'config.toml');
+  const options = { ...base, client: 'codex' as const, configPath };
+  await writeFile(configPath, 'model = "example"');
+  await applyClientSetup(await previewClientSetup(options));
+  await writeFile(configPath, '[features]\nexample = true\n', { flag: 'a' });
+  await removeClientSetup(await previewClientSetup(options));
+  assert.equal(await readFile(configPath, 'utf8'), 'model = "example"\n[features]\nexample = true\n');
+}));
+
 test('Codex preserves TOML comments and refuses an edited managed block', async () => fixture(async (base, dir) => {
   const configPath = join(dir, 'config.toml');
   const options = { ...base, client: 'codex' as const, configPath };
