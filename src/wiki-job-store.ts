@@ -8,14 +8,18 @@ import { AgentMemoryError } from './errors.js';
 import { throwIfCancelled } from './operation.js';
 
 export const wikiJobIdSchema = z.string().regex(/^wj-[a-f0-9]{32}$/);
-const envelope = z.object({ meta: z.object({ id: wikiJobIdSchema, type: z.literal('wiki-job'), scope: z.literal('project'),
+const envelope = (limit: number) => z.object({ meta: z.object({ id: wikiJobIdSchema, type: z.literal('wiki-job'), scope: z.literal('project'),
   sensitivity: z.literal('secret'), createdAt: z.string().datetime({ offset: true }), encrypted: z.literal('aes-256-gcm'),
   cipherVersion: z.literal(1), iv: z.string().max(32), tag: z.string().max(32), keyRef: wikiJobIdSchema }).strict(),
-body: z.string().max(8_000_000) }).strict();
+body: z.string().max(limit) }).strict();
 
 /** Internal runtime store. Every call is made under the canonical vault writer lock. */
 export class WikiJobStore {
   constructor(private readonly root: string, private readonly encryption: EncryptionManager, private readonly directoryName: 'wiki-jobs' | 'memory-branches' = 'wiki-jobs') {}
+
+  // Existing full proposals must still accept a return reason, including JSON escaping.
+  private get plainLimit() { return this.directoryName === 'memory-branches' ? 5_050_000 : 5_000_000; }
+  private get cipherLimit() { return this.directoryName === 'memory-branches' ? 8_100_000 : 8_000_000; }
 
   async ids(): Promise<string[]> {
     const directory = await this.directory(false);
@@ -42,7 +46,7 @@ export class WikiJobStore {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw missing(); throw invalid(); }
     try {
       const before = await handle.stat();
-      if (!before.isFile() || before.size > 8_000_000 || (process.platform !== 'win32' && (before.mode & 0o077) !== 0)) throw invalid();
+      if (!before.isFile() || before.size > this.cipherLimit || (process.platform !== 'win32' && (before.mode & 0o077) !== 0)) throw invalid();
       const data = Buffer.alloc(before.size + 1);
       let count = 0;
       while (count < data.length) {
@@ -53,10 +57,10 @@ export class WikiJobStore {
       const after = await handle.stat();
       if (count !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw invalid();
       await this.assertDirectory(directory);
-      const parsed = envelope.parse(JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(data.subarray(0, count))));
+      const parsed = envelope(this.cipherLimit).parse(JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(data.subarray(0, count))));
       if (parsed.meta.id !== id || parsed.meta.keyRef !== id) throw invalid();
       const result = await this.encryption.decrypt(parsed.meta, parsed.body);
-      if (Buffer.byteLength(result.body) > 5_000_000) throw invalid();
+      if (Buffer.byteLength(result.body) > this.plainLimit) throw invalid();
       return JSON.parse(result.body);
     } catch (error) {
       if (error instanceof AgentMemoryError) throw error;
@@ -67,11 +71,11 @@ export class WikiJobStore {
   async write(value: { id: string; createdAt: string }): Promise<void> {
     checkedId(value.id); throwIfCancelled();
     const plaintext = JSON.stringify(value);
-    if (Buffer.byteLength(plaintext) > 5_000_000) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Wiki job result exceeds its storage limit');
+    if (Buffer.byteLength(plaintext) > this.plainLimit) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Wiki job result exceeds its storage limit');
     const directory = (await this.directory(true))!;
     const encrypted = await this.encryption.encrypt({ id: value.id, type: 'wiki-job', scope: 'project', sensitivity: 'secret', createdAt: value.createdAt }, plaintext);
     const serialized = JSON.stringify(encrypted);
-    if (Buffer.byteLength(serialized) > 8_000_000) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Wiki job ciphertext exceeds its storage limit');
+    if (Buffer.byteLength(serialized) > this.cipherLimit) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Wiki job ciphertext exceeds its storage limit');
     const temporary = join(directory.path, `.${value.id}-${randomUUID()}.tmp`);
     const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {

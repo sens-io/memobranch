@@ -124,6 +124,18 @@ test('memory branch reserves a return reason after the last ordinary comment', a
   assert.ok('preview' in legacy && legacy.comments.length === 201 && legacy.state === 'returned');
 });
 
+test('branch storage can retain a full legacy proposal plus a worst-case escaped return reason', async t => {
+  const { root, vault } = await fixture(t);
+  const store = new WikiJobStore(root, vault.encryption, 'memory-branches');
+  const value = { id: 'wj-' + '1'.repeat(32), createdAt: new Date().toISOString(), body: '', comments: [] as string[] };
+  value.body = 'a'.repeat(5_000_000 - Buffer.byteLength(JSON.stringify(value)));
+  await store.write(value);
+  value.comments.push('\\u0001'.repeat(2000));
+  await store.write(value);
+  assert.deepEqual(await store.read(value.id), value);
+  await assert.rejects(new WikiJobStore(root, vault.encryption).write(value), { code: 'CONTENT_TOO_LARGE' });
+});
+
 test('Wiki jobs: persist encrypted proposals across instances without canonical writes, then explicitly apply', async t => {
   const { root, vault, input, llm, reopen } = await fixture(t);
   const head = await vault.git.run(['rev-parse', 'HEAD']);
