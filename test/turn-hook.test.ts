@@ -31,6 +31,7 @@ test('opt-in turn hook isolates projects, modes and approved knowledge', async (
       assert.deepEqual(run('off', prompt, client), {});
     }
     for (const event of [prompt, stop]) {
+      assert.deepEqual(run('recall-and-capture', { ...event, error: 'failed' }), {});
       assert.deepEqual(run('recall-and-capture', event, 'codex', 'foreign'), {});
       assert.deepEqual(run('recall-and-capture', { ...event, cwd: root }), {});
     }

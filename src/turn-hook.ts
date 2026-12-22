@@ -18,12 +18,12 @@ async function main() {
     buffers.push(chunk);
   }
   const event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(buffers)));
-  if (!event || typeof event.cwd !== 'string' || !isAbsolute(event.cwd) ||
+  if (!event || event.error != null || typeof event.cwd !== 'string' || !isAbsolute(event.cwd) ||
       await realpath(event.cwd) !== await realpath(project) || await realpath('.') !== await realpath(project) ||
       event.agent_id !== undefined || event.agent_type !== undefined) return {};
   const capture = event.hook_event_name === 'Stop';
   if (capture) {
-    if (mode === 'recall' || event.stop_hook_active !== false || event.error != null) return {};
+    if (mode === 'recall' || event.stop_hook_active !== false) return {};
   } else if (mode === 'capture' || event.hook_event_name !== 'UserPromptSubmit') return {};
   const text = capture ? event.last_assistant_message : event.prompt;
   if (typeof text !== 'string' || !text.trim() || text.length > (capture ? 20000 : 2000)
