@@ -95,6 +95,24 @@ test('unknown usage remains null and stops further cost-budget requests; failed 
   assert.equal(JSON.stringify(failed.calls).includes('MUST-NOT-APPEAR'), false);
 });
 
+test('strategy costs include failed requests and unknown usage remains unknown', () => {
+  const paid = { provider: true, tokens: { input: 9, output: 4 }, costUsd: 0.003 };
+  const [none, wiki, lexical] = summarize([
+    { strategy: 'none', calls: [paid], status: 'fail', expectedStatus: 'answer', answer: { status: 'insufficient' } },
+    { strategy: 'wiki', calls: [paid, paid], status: 'fail', expectedStatus: 'conflict', answer: { status: 'answer' } },
+    { strategy: 'wiki', calls: [paid], status: 'error', expectedStatus: 'answer' },
+    { strategy: 'lexical', calls: [paid, { provider: true, tokens: null, costUsd: null }], status: 'error', expectedStatus: 'insufficient' }
+  ], ['none','wiki','lexical']);
+  assert.equal(none.falseRefusals, 1);
+  assert.equal(wiki.unsupportedAnswers, 1);
+  assert.equal(wiki.usage.requests, 3);
+  assert.equal(wiki.usage.input, 27);
+  assert.equal(wiki.usage.output, 12);
+  assert.ok(Math.abs(wiki.usage.costUsd - 0.009) < 1e-10);
+  assert.deepEqual(lexical.usage, { requests: 2, input: null, output: null, costUsd: null });
+  assert.equal(lexical.refusalPassed, 0);
+});
+
 test('provider timeout is recorded as an error and never as a successful refusal', async () => {
   const client = new LiveClient(liveOptions({ fetch: async () => { throw new DOMException('synthetic deadline', 'TimeoutError'); } }));
   await assert.rejects(client.answer('Question', '[]'));
