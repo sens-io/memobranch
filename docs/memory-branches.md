@@ -7,6 +7,7 @@ Use the library method vault.memoryBranch(action) or the branch CLI with --file 
 | Action | Additional fields | Result |
 | --- | --- | --- |
 | create | name, reviewer, plan | Private draft, ID, revision 1 and page preview |
+| status | id | Author retrieves the current revision even after a snapshot conflict |
 | show | id | Current changes, evidence references, approvals and comments |
 | submit | id, revision | Author opens the request to the designated reviewer |
 | comment | id, revision, page, text | Either participant comments on a changed page |
@@ -18,4 +19,4 @@ Use the library method vault.memoryBranch(action) or the branch CLI with --file 
 
 Use the page key and latest returned revision. An author needs read and write permissions. The reviewer needs read and review permissions. Share the branch ID directly with the reviewer. Drafts are invisible to the reviewer until submitted. Never include unrelated sensitive information in comments or branch names.
 
-A stale snapshot blocks preview and merge. Prepare a fresh plan and replace the proposal or discard it. On uncertain completion check Git history before retrying. Successful merge returns the commit and a cleaned flag indicating whether the reviewed local copy was removed. If cleanup fails, check for a newer revision before discarding anything. Branches are limited to 100 per vault, 200 comments per proposal and 5 MB per stored record. Evidence erasure clears all local branches. Store any discussion that must survive replacement or erasure separately under appropriate retention controls.
+A stale snapshot blocks preview and merge. Prepare a fresh plan and replace the proposal or discard it. On uncertain completion check Git history before retrying. Successful merge returns the commit and a cleaned flag indicating whether the reviewed local copy was removed. If cleanup fails, check for a newer revision before discarding anything. Branches are limited to 100 per vault, 199 comments plus a return reason per proposal and 5 MB per stored record with 50 KB reserved for return. Evidence erasure clears all local branches. Store any discussion that must survive replacement or erasure separately under appropriate retention controls.

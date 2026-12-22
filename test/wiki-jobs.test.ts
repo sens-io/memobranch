@@ -97,7 +97,26 @@ test('memory branches isolate agents, review every page, reject stale approvals 
   await assert.rejects(readFile(join(root, '.amem/memory-branches', id + '.json')), { code: 'ENOENT' });
   assert.equal((await vault.wikiCatalog()).length, 2);
   await assert.rejects(other.memoryBranch({ action: 'show', id: parallel.id }));
+  assert.deepEqual(await other.memoryBranch({ action: 'status', id: parallel.id }), { branchId: parallel.id, currentRevision: 4 });
+  await assert.rejects(reviewer.memoryBranch({ action: 'status', id: parallel.id }));
   await other.memoryBranch({ action: 'discard', id: parallel.id, revision: 4 });
+});
+
+test('memory branch reserves a return reason after the last ordinary comment', async t => {
+  const { vault, root, input, reopen } = await fixture(t);
+  const { plan } = await vault.wikiIngest(input);
+  const draft = await vault.memoryBranch({ action: 'create', name: 'full', reviewer: 'reviewer', plan });
+  assert.ok('preview' in draft);
+  const id = draft.id, page = draft.preview.affectedPageKeys[0]!;
+  await vault.memoryBranch({ action: 'submit', id, revision: 1 });
+  const store = new WikiJobStore(root, vault.encryption, 'memory-branches');
+  const current = await store.read(id) as { id: string; createdAt: string; comments: unknown[] };
+  current.comments = Array.from({ length: 199 }, () => ({ page, text: 'ok', actor: 'human', revision: 1 }));
+  await store.write(current);
+  const reviewer = reopen(localAdminPrincipal({ id: 'reviewer', name: 'Reviewer' }));
+  await assert.rejects(reviewer.memoryBranch({ action: 'comment', id, revision: 2, page, text: 'extra' }));
+  const returned = await reviewer.memoryBranch({ action: 'return', id, revision: 2, page, text: 'please revise' });
+  assert.ok('preview' in returned && returned.state === 'returned' && returned.comments.length === 200);
 });
 
 test('Wiki jobs: persist encrypted proposals across instances without canonical writes, then explicitly apply', async t => {
@@ -298,12 +317,17 @@ test('Wiki jobs: canonical erasure destroys retained plan keys and invalidates a
   const page = (await vault.wikiCatalog())[0]!;
   const ready = await vault.wikiEnqueue(input);
   assert.equal((await vault.wikiRunJob({ id: ready.id }))!.status, 'ready');
+  const branch = await vault.memoryBranch({ action: 'create', name: 'erase', reviewer: 'peer', plan: await vault.wikiJobPlan(ready.id) });
+  assert.ok('preview' in branch && await vault.encryption.hasKey(branch.id));
   const path = join(root, '.amem/wiki-jobs', `${ready.id}.json`);
   const old = JSON.parse(await readFile(path, 'utf8')) as { meta: Parameters<typeof vault.encryption.decrypt>[0]; body: string };
   const pending = deferred<void>(); llm.gate = () => pending.promise; llm.entered = deferred<void>();
   const active = await vault.wikiEnqueue(input);
   const running = vault.wikiRunJob({ id: active.id }); await llm.entered.promise;
   await vault.erase(page.id, 'remove retained private context');
+  assert.equal(await vault.encryption.hasKey(branch.id), false);
+  await assert.rejects(readFile(join(root, '.amem/memory-branches', branch.id + '.json')), { code: 'ENOENT' });
+  await assert.rejects(vault.memoryBranch({ action: 'show', id: branch.id }));
   pending.resolve();
   assert.equal((await running)!.error!.reason, 'context-erased');
   assert.equal((await vault.wikiJob(ready.id)).error!.reason, 'context-erased');

@@ -7,7 +7,7 @@
 - [x] Feedback and ranking, correction and failure learning, consolidation suggestions, reversible decay and reviewed user preferences.
 
 ## 3. Collaboration
-- [ ] Isolated memory branches and multi-agent change requests with review, comments, conflicts and explicit merge.
+- [x] Isolated memory branches and multi-agent change requests with review, comments, conflicts and explicit merge.
 
 ## 4. Inspection
 - [ ] Replay authorized recall decisions, preview dependencies and explore an interactive graph over time.

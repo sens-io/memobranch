@@ -25,6 +25,7 @@ const record = z.object({
 const ref = { id: wikiJobIdSchema, revision: rev };
 const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('create'), name: label, reviewer: label, plan: wikiPlanSchema }).strict(),
+  z.object({ action: z.literal('status'), id: wikiJobIdSchema }).strict(),
   z.object({ action: z.literal('show'), id: wikiJobIdSchema }).strict(),
   z.object({ action: z.literal('replace'), ...ref, plan: wikiPlanSchema }).strict(),
   z.object({ action: z.literal('submit'), ...ref }).strict(),
@@ -86,6 +87,10 @@ export async function memoryBranch(vault: MemoryVault, encryption: EncryptionMan
         approvals: [], comments: [], plan: cmd.plan };
     } else {
       b = await load(cmd.id);
+      if (cmd.action === 'status') {
+        if (actor !== b.owner) denied();
+        return { branchId: b.id, currentRevision: b.revision };
+      }
       if (cmd.action === 'discard') {
         if (actor !== b.owner) denied();
         await store.remove(b.id);
@@ -111,6 +116,7 @@ export async function memoryBranch(vault: MemoryVault, encryption: EncryptionMan
         b.approvals.push(cmd.page);
         if (keys.every(k => b.approvals.includes(k))) b.state = 'approved';
       } else {
+        if (cmd.action === 'comment' && b.comments.length >= 199) invalid();
         b.comments.push({ page: cmd.page, text: cmd.text, actor, revision: b.revision });
         if (cmd.action === 'return') { b.state = 'returned'; b.approvals = []; }
       }
@@ -123,6 +129,9 @@ export async function memoryBranch(vault: MemoryVault, encryption: EncryptionMan
     if (cmd.action !== 'show') {
       if (cmd.action !== 'create') b.revision++;
       if (!record.safeParse(b).success) invalid();
+      if (b.state !== 'returned' && Buffer.byteLength(JSON.stringify(b)) > 4_950_000) {
+        throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Reserve space for review decisions');
+      }
       await store.write(b);
     }
     const { plan, ...metadata } = b;
