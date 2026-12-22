@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
-import { join, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { scanDirectory } from './directory-import.js';
 import { evidenceDigest } from './evidence.js';
 import { AgentMemoryError } from './errors.js';
-import { combineSignals, withOperation, operationSignal, throwIfCancelled } from './operation.js';
+import { cancellationError, combineSignals, withOperation, operationSignal, throwIfCancelled } from './operation.js';
 import { authorize } from './policy.js';
 import { scopes, sensitivities } from './types.js';
 import type { MemoryVault } from './vault.js';
@@ -70,7 +70,7 @@ async function runSync(vault: MemoryVault, directory: string, options: Options, 
   async function checkRoot() {
     if (!pinned) return;
     const current = await lstat(root);
-    if (root !== pinned.root || current.ino !== pinned.ino || current.dev !== pinned.dev || !current.isDirectory()) invalid('Source directory changed');
+    if (await realpath(directory) !== pinned.root || root !== pinned.root || current.ino !== pinned.ino || current.dev !== pinned.dev || !current.isDirectory()) invalid('Source directory changed');
   }
   await checkRoot();
   if (root === target || root.startsWith(target + sep) || target.startsWith(root + sep) || root === sep) invalid('Source and vault must be separate directories');
@@ -109,14 +109,26 @@ export async function watchSources(vault: MemoryVault, directory: string, option
   }
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000 || intervalMs > 86400000) invalid('Expected 1000 to 86400000 milliseconds');
   if (!directory?.trim()) invalid('An explicit directory is required');
-  const root = await realpath(directory);
+  const requested = resolve(directory);
+  const root = await realpath(requested);
   const { ino, dev } = await lstat(root);
   const selected = optionsSchema.parse(options);
   for (;;) {
     throwIfCancelled();
-    const result = await runSync(vault, root, selected, { root, ino, dev });
+    const result = await runSync(vault, requested, selected, { root, ino, dev });
     if (result.root !== root) invalid('Source directory changed');
-    await report(result);
+    const active = operationSignal();
+    if (!active) await report(result);
+    else {
+      throwIfCancelled();
+      let abort!: () => void;
+      const stopped = new Promise<never>((_, reject) => {
+        abort = () => reject(cancellationError());
+        active.addEventListener('abort', abort, { once: true });
+      });
+      try { await Promise.race([stopped, Promise.resolve().then(() => { throwIfCancelled(); return report(result); })]); }
+      finally { active.removeEventListener('abort', abort); }
+    }
     try { await delay(intervalMs, undefined, { signal: operationSignal() }); }
     catch (error) { throwIfCancelled(); throw error; }
   }

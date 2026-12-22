@@ -53,6 +53,29 @@ test('sync previews, retains evidence on deletion and restoration, and stops pol
   assert.equal((await vault.wikiCatalog()).length, 0);
 });
 
+test('watch stops when the selected symlink changes without capturing either new version', async t => {
+  const { root, source, vault } = await fixture(t);
+  const alias = join(root, 'selected'), other = join(root, 'other');
+  await mkdir(other); await writeFile(join(other, 'a.md'), 'other private document');
+  await symlink(source, alias, 'dir');
+  let reports = 0;
+  await assert.rejects(watchSources(vault, alias, { confirm: true }, 1000, async () => {
+    assert.equal(++reports, 1);
+    await rm(alias); await symlink(other, alias, 'dir');
+    await writeFile(join(source, 'a.md'), 'new version');
+  }), /Source directory changed/);
+  assert.equal((await vault.listRecords({ collection: 'evidence' })).total, 2);
+});
+
+test('watch cancellation interrupts a report that never finishes', { timeout: 5000 }, async t => {
+  const { source, vault } = await fixture(t);
+  const signal = new AbortController();
+  await assert.rejects(watchSources(vault, source, {}, 1000, () => {
+    signal.abort();
+    return new Promise<void>(() => {});
+  }, signal.signal), { code: 'OPERATION_CANCELLED' });
+});
+
 test('Git sync reads committed documents only and reports the selected revision', async t => {
   const { source, vault } = await fixture(t);
   const git = (...args: string[]) => promisify(execFile)('git', args, { cwd: source });
