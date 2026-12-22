@@ -14,6 +14,7 @@ export type * from './wiki-types.js';
 export { MemoryVault } from './vault.js';
 export { packContext, utf8ByteCounter } from './context-budget.js';
 export type { ContextBlock, ContextBudgetOptions, ContextBudgetReport, TokenCounter } from './context-budget.js';
+export { syncSources, watchSources } from './source-sync.js';
 export { previewDirectoryImport, applyDirectoryImport, readDirectoryImportPlan } from './directory-import.js';
 export type { DirectoryImportOptions, DirectoryImportPlan, ImportProgress } from './directory-import.js';
 export type { SourceTimelineOptions } from './source-timeline.js';

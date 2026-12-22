@@ -1322,6 +1322,19 @@ export class MemoryVault {
     return this.refreshSearchIndex(semantic, 'maintain');
   }
 
+  /** @internal Local sync compares immutable evidence under the current read policy. */
+  async sourceInventory(prefix: string, scope: Scope, sensitivity: Sensitivity) {
+    return this.settledRead(async () => {
+      const config = await this.config();
+      authorize(this.principal, 'read', { tenantId: config.tenantId, scope, sensitivity });
+      const records = await this.readDirectory<EvidenceMeta>('evidence', 'read', {
+        includeSensitive: sensitivity === 'sensitive', includeSecret: sensitivity === 'secret'
+      });
+      return records.flatMap(({ meta }) => meta.type === 'evidence' && meta.scope === scope && meta.sensitivity === sensitivity
+        && meta.sourceUri?.startsWith(prefix) ? [{ uri: meta.sourceUri, digest: meta.sha256, id: meta.id }] : []);
+    });
+  }
+
   async sourceTimeline(sourceUri: string, options: SourceTimelineOptions = {}) {
     return this.settledRead(async () => sourceTimeline(sourceUri,
       await this.readDirectory<EvidenceMeta>('evidence', 'read', options),

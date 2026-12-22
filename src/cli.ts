@@ -11,6 +11,7 @@ import { startWebServer } from './web.js';
 
 import { VERSION } from './version.js';
 import { runIntegrationSetup } from './integration-cli.js';
+import { syncSources, watchSources } from './source-sync.js';
 import { applyDirectoryImport, previewDirectoryImport, readDirectoryImportPlan, readImportPreview, serializeDirectoryImportPlan } from './directory-import.js';
 import { withOperation } from './operation.js';
 import { applyWebImport, previewWebImport, readWebImportPlan, serializeWebImportPlan } from './web-import.js';
@@ -76,7 +77,16 @@ async function main(): Promise<void> {
       try {
         await withOperation(controller.signal, async () => {
           const action = requiredPositional(parsed, 0, 'preview or apply');
-          if (action === 'preview') {
+          if (action === 'sync' || action === 'watch') {
+            const directory = requiredPositional(parsed, 1, 'source directory');
+            for (const name of ['git','confirm']) {
+              if (parsed.flags.has(name) && ![true,'true','false','1','0'].includes(parsed.flags.get(name)!)) throw new Error('Invalid --' + name);
+            }
+            const options = { git: flagBoolean(parsed, 'git'), confirm: flagBoolean(parsed, 'confirm'),
+              scope: enumFlag(parsed, 'scope', scopes, 'project'), sensitivity: enumFlag(parsed, 'sensitivity', sensitivities, 'internal') };
+            if (action === 'watch') await watchSources(vault, directory, options, numberFlag(parsed, 'interval-ms', 30000), print);
+            else print(await syncSources(vault, directory, options));
+          } else if (action === 'preview') {
             process.stdout.write(serializeDirectoryImportPlan(await previewDirectoryImport(requiredPositional(parsed, 1, 'source directory'))));
           } else if (action === 'apply') {
             const plan = await readDirectoryImportPlan(requiredFlag(parsed, 'plan'));
@@ -845,6 +855,7 @@ Usage:
   amem debug-recall <query> [--receipt FILE] [--adaptive] [--limit N] [--max-chars N]
   amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
   amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
+  amem import sync|watch <directory> [--git] [--confirm] [--interval-ms 30000]
   amem import preview <directory> > import-plan.json
   amem import apply --plan import-plan.json [--scope project] [--sensitivity internal] [--progress]
   amem import web-preview <https-url...> [--timeout-ms 10000] > web-plan.json
