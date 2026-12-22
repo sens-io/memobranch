@@ -39,6 +39,7 @@ async function publish(path: string, markdown: string) {
   const temporary = join(parent, '.memobranch-' + randomUUID() + '.tmp');
   if (await realpath(parent) !== parent) invalid('Destination changed');
   let published = false;
+  let failure: unknown;
   const handle = await open(temporary, 'wx', 0o600);
   try {
     try { await handle.writeFile(markdown); await handle.sync(); }
@@ -47,10 +48,13 @@ async function publish(path: string, markdown: string) {
     if (await realpath(parent) !== parent) invalid('Destination changed');
     await link(temporary, path);
     published = true;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     try { await unlink(temporary); }
     catch (error) {
-      if (!published) throw error;
+      if (!published) throw new AggregateError([failure, error], 'Note export and cleanup failed. Check ' + temporary);
       return temporary;
     }
   }

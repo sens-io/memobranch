@@ -116,6 +116,15 @@ test('Obsidian export and edits are revision-bound and require separate Wiki app
   try {
     const result = await obsidianNote(vault, { ...second, approval: another.approval });
     assert.ok(result.status === 'exported' && result.cleanupRequired);
+    const third = { ...input, file: join(dir, 'third.md') };
+    const approved = await obsidianNote(vault, third);
+    assert.ok(approved.status === 'preview');
+    const fault = t.mock.method(fsPromises, 'link', async () => { throw new Error('publication failed'); });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(obsidianNote(vault, { ...third, approval: approved.approval }),
+        error => error instanceof AggregateError && error.errors[0].message === 'publication failed' && error.errors[1].message === 'cleanup failed');
+    } finally { fault.mock.restore(); syncBuiltinESMExports(); }
     assert.equal(await readFile(result.cleanupRequired,'utf8'), await readFile(second.file,'utf8'));
   } finally { mock.mock.restore(); syncBuiltinESMExports(); }
   const original = await readFile(file, 'utf8');
