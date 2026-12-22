@@ -12,7 +12,7 @@ else
   exit 1
 fi
 if [ "${1:-}" = serve ] && [ ! -f agent-memory.json ]; then
-  if [ -n "$(ls -A .)" ]; then
+  if ! node -e "if (require('node:fs').readdirSync('.').length) process.exit(1)"; then
     echo "Refusing to initialize a nonempty directory" >&2
     exit 1
   fi

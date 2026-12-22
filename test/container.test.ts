@@ -18,7 +18,7 @@ test('container entrypoint initializes only empty volumes and preserves the vaul
   });
   assert.equal((await once(start(),'exit'))[0], 1);
   await writeFile(secret, randomBytes(32).toString('hex'), { mode: 0o600 });
-  const file = resolve(cwd,'unrelated');
+  const file = resolve(cwd,'\n');
   await writeFile(file, 'test');
   assert.equal((await once(start(),'exit'))[0], 1);
   await rm(file);
