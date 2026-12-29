@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, readdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -73,6 +75,61 @@ async function call(handle: WebHandle, operation: string, input: unknown = {}, h
   }, body: JSON.stringify(input) });
   return { status: response.status, body: await response.json() as { result: any; error?: { code: string; message: string } } };
 }
+
+test('usage dashboard restricts aggregate counts and excludes arbitrary metric names and evidence', async t => {
+  const { vault, start } = await fixture(t);
+  const admin = await start();
+  await vault.capture({ content: 'private-meter-example', scope: 'project', sensitivity: 'internal', extract: false });
+  await vault.telemetry.increment('unrelated_private_counter', 999);
+  const usage = await call(admin, 'usage');
+  assert.equal(usage.status, 200);
+  assert.equal(usage.body.result.rows.find((row: {operation: string}) => row.operation === 'capture').success, 1);
+  assert.doesNotMatch(JSON.stringify(usage.body), /private-meter-example|unrelated_private_counter/);
+  const restricted = await start({ ...vault.principal, scopes: ['project'] });
+  assert.equal((await call(restricted, 'usage')).status, 403);
+  const reader = await start({ ...vault.principal, permissions: ['read'], tenantId: (await vault.config()).tenantId });
+  assert.equal((await call(reader, 'usage')).status, 403);
+});
+
+test('CLI demo isolates the caller vault and removes the temporary vault on shutdown', { timeout: 30000 }, async t => {
+  const { vault, root } = await fixture(t);
+  const head = await vault.git.run(['rev-parse','HEAD']);
+  const scratch = join(process.cwd(), '.scratch');
+  await mkdir(scratch, { recursive: true });
+  const temp = await mkdtemp(join(scratch, 'test-demo-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const child = spawn(process.execPath, [join(process.cwd(),'dist/cli.js'), 'demo'], {
+    cwd: root, env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp, AMEM_MASTER_KEY: 'bad-key',
+      AMEM_LLM_API_KEY: 'invalid', AMEM_SHARED_WIKI_CONFIG: '/unused', AMEM_PERMISSIONS: 'read' }
+  });
+  const exit = once(child, 'exit');
+  try {
+    const handle = await new Promise<WebHandle>((accept, reject) => {
+      let buffer = '';
+      child.stdout.on('data', chunk => {
+        buffer += chunk;
+        try { accept(JSON.parse(buffer)); } catch { /* incomplete frame */ }
+      });
+      child.once('exit', () => reject(new Error('Demo stopped before readiness')));
+    });
+    const session = await call(handle,'session');
+    assert.match(session.body.result.name, /演示/);
+    const pending = await call(handle,'records',{ collection:'candidates', status:'pending' });
+    assert.equal(pending.body.result.total, 1);
+    const query = await call(handle,'query',{ question:'Atlas 备份' });
+    assert.equal(query.status, 200);
+    assert.match(query.body.result.answer, /7 天/);
+    assert.equal((await call(handle,'capture',{ scope:'project', sensitivity:'internal', content:'demo only' })).status, 200);
+    assert.equal((await call(handle,'usage')).body.result.rows[0].success, 2);
+    assert.equal((await readdir(temp)).filter(f => f.startsWith('memobranch-demo-')).length, 1);
+  } finally {
+    child.kill('SIGTERM');
+    await exit;
+  }
+  assert.equal((await readdir(temp)).filter(f => f.startsWith('memobranch-demo-')).length, 0);
+  assert.equal(await vault.git.run(['rev-parse','HEAD']), head);
+  assert.equal((await vault.listRecords({ collection:'evidence' })).total, 0);
+});
 
 test('web: content uses core character limits within the HTTP byte budget', async t => {
   const { vault, start } = await fixture(t);

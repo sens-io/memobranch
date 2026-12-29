@@ -7,6 +7,7 @@ import { MaintenanceService } from './maintenance.js';
 import { authorize, localAdminPrincipal, principalFromEnv, type Principal } from './policy.js';
 import { memoryKinds, scopes, sensitivities, type Actor, type MemoryKind, type Scope, type Sensitivity } from './types.js';
 import { MemoryVault } from './vault.js';
+import { startDemo } from './demo.js';
 import { startWebServer } from './web.js';
 
 import { VERSION } from './version.js';
@@ -40,6 +41,20 @@ async function main(): Promise<void> {
   }
   if (parsed.command === 'version' || parsed.command === '--version' || parsed.command === '-V' || parsed.flags.has('version')) {
     print({ version: VERSION });
+    return;
+  }
+  if (parsed.command === 'demo') {
+    if (parsed.positionals.length || [...parsed.flags.keys()].some(key => key !== 'port')) throw new Error('Demo accepts only --port');
+    let stop!: () => void;
+    const stopped = new Promise<void>(done => { stop = done; });
+    process.once('SIGTERM', stop); process.once('SIGINT', stop);
+    try {
+      const handle = await startDemo(numberFlag(parsed, 'port', 0));
+      try {
+        print({ status: 'demo', url: handle.url, token: handle.token, notice: 'Offline synthetic demo. Use sample data only. Stop to erase.' });
+        await stopped;
+      } finally { await handle.stop(); }
+    } finally { process.off('SIGTERM', stop); process.off('SIGINT', stop); }
     return;
   }
   const root = resolve(flagString(parsed, 'root') ?? process.cwd());
@@ -922,6 +937,7 @@ Usage:
   amem wiki lint [--semantic] [--max-pages N]
   amem wiki revoke <page-key> --reason TEXT
   amem serve [--host 127.0.0.1] [--port 0] [--suggestions]
+  amem demo [--port 0]
   amem web [--port 0] --root PATH
   amem cloud credentials
   amem cloud account-template --id ACCOUNT --broker-root VAULT --sources-config FILE --token-sha256 HASH [--scopes project] [--max-sensitivity internal]

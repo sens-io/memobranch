@@ -422,6 +422,8 @@ Git commands run for at most 30 seconds by default, configurable through `AMEM_G
 
 ## 🖥 Web Management
 
+**Try the development build.** The [offline demo](docs/demo.md) opens a temporary Atlas workspace. Review a candidate, inspect the backup policy and try a Wiki query without configuring a provider. Full-access administrators can also see recorded operation counts in Overview.
+
 The local management console offers a dashboard, authorized memory/evidence browsing, capture and candidate review, Wiki workflows, configuration, health checks and Git history.
 
 > [!NOTE]

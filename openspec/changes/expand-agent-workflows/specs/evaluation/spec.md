@@ -6,3 +6,17 @@ Live and fixture reports SHALL separate retrieval strategies and distinguish fal
 #### Scenario: Missing billing data
 - **WHEN** any provider request in a strategy omits usage or pricing
 - **THEN** show unknown for affected totals without inventing zero cost or hiding failed requests
+
+### Requirement: Local operation dashboard
+The console SHALL show recorded operation successes, errors and denials to administrators with full vault coverage.
+
+#### Scenario: Restricted administrator
+- **WHEN** a principal lacks any scope or secret clearance
+- **THEN** deny vault-wide aggregate access and omit the dashboard from the overview
+
+### Requirement: Isolated interactive demo
+The CLI SHALL offer a temporary interactive console with synthetic data and a local model substitute.
+
+#### Scenario: Isolation and cleanup
+- **WHEN** a demo runs beside a production vault
+- **THEN** keep all mutations in a fresh temporary vault, never use configured providers or shared sources, and remove demo data after normal shutdown

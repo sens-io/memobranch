@@ -90,6 +90,19 @@ export class OperationsTelemetry {
     }, 30_000);
   }
 
+  async usage() {
+    const names = ['capture','propose','approve','reject','forget','feedback','wiki_apply','remote_sync'];
+    const counters = (await this.readMetrics()).counters;
+    const rows = names.map(operation => {
+      const count = (outcome: string) => {
+        const value = counters['operations_' + operation + '_' + outcome];
+        return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+      };
+      return { operation, success: count('success'), denied: count('denied'), error: count('error') };
+    });
+    return { rows, sampledAt: nowIso() };
+  }
+
   async prometheus(): Promise<string> {
     const state = await this.readMetrics();
     return [

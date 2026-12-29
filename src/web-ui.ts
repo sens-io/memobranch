@@ -13,6 +13,10 @@ export const webHtml = `<!doctype html>
 /** Match assets/logo.png: cobalt actions, violet Wiki accents, teal success states. */
 export const webCss = String.raw`
 ${graphCss}
+.usage{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;margin-block:15px}
+.usage th,.usage td{text-align:right;padding:8px 4px;border-bottom:1px solid var(--line)}
+.usage th:first-child{text-align:left}
+.usage meter{display:block;width:90%;max-width:26rem;accent-color:#34cdb1;height:9px;margin-top:4px}
 
 :root {
   color-scheme: dark;
@@ -345,7 +349,25 @@ async function navigate(key){pageCleanup();pageCleanup=()=>{};page=key;const cur
 function field(name,title,type='text',value='',options){const label=el('label','',title),input=el(type==='textarea'?'textarea':options?'select':'input');input.name=name;if(options){options.forEach(o=>{const option=el('option','',Array.isArray(o)?o[1]:o);option.value=Array.isArray(o)?o[0]:o;input.append(option);});}else if(type!=='textarea')input.type=type;if(type==='checkbox')input.checked=Boolean(value);else input.value=String(value??'');if(type==='number')input.step='any';if(type!=='checkbox')input.required=true;label.append(input);return {label,input};}
 function form(fields,label,action){const wrapper=el('div'),f=el('form','forms');const inputs={};fields.forEach(spec=>{const [name,title,type='text',value='',options,optional=false]=spec;const item=field(name,title,type,value,options);if(type==='textarea')item.label.classList.add('wide');if(optional)item.input.required=false;inputs[name]=item.input;f.append(item.label);});const actions=el('div','actions wide'),submit=el('button','primary',label);submit.type='submit';actions.append(submit);const output=el('div','wide');f.append(actions);wrapper.append(f,output);f.addEventListener('submit',async e=>{e.preventDefault();e.stopPropagation();if(submit.disabled)return;const values={};for(const [key,input] of Object.entries(inputs))values[key]=input.type==='checkbox'?input.checked:input.type==='number'?Number(input.value):input.value;submit.disabled=true;submit.textContent='处理中…';output.replaceChildren();try{const result=await action(values,output);if(result!==undefined)output.append(pretty(result));}catch(e){output.append(el('div','error',e.message));}finally{submit.disabled=false;submit.textContent=label;}});return wrapper;}
 function classifications(){const levels=['public','internal','sensitive','secret'].slice(0,['public','internal','sensitive','secret'].indexOf(principal.maxSensitivity)+1);return [['scope','作用域','text',principal.scopes[0],principal.scopes],['sensitivity','敏感级别','text',levels.includes('internal')?'internal':'public',levels]];}
-async function overview(){const [memories,candidates,evidence,catalog]=await Promise.all([api('records',{collection:'memories',limit:1}),api('records',{collection:'candidates',status:'pending',limit:1}),api('records',{collection:'evidence',limit:1}),api('catalog')]);const out=el('div'),stats=el('div','stats');[['正式记忆',memories.total],['待审核',candidates.total],['原始证据',evidence.total],['Wiki 页面',catalog.length]].forEach(([label,value])=>{const s=el('div','stat');s.append(el('span','muted',label),el('strong','',value),el('small','','当前身份可见'));stats.append(s);});out.append(stats);const grid=el('div','grid'),hero=card('从资料到知识，保留每一步。','捕获不是记住。经过来源核验与审核，资料才成为可复用的知识。');hero.classList.add('hero');const flow=el('div','flow');['01 原始证据','→','02 候选 / 编译','→','03 正式知识'].forEach(t=>flow.append(el('span','',t)));hero.append(flow);grid.append(hero);const policy=card('你的访问边界','权限来自服务启动环境，网页无法提升权限。');principal.permissions.forEach(v=>policy.append(tag(v)));policy.append(el('p','', '作用域：'+principal.scopes.join(' / ')+' · 最高敏感级别：'+principal.maxSensitivity));grid.append(policy);out.append(grid);const recent=card('最近的知识页面','按授权目录展示，可从 LLM Wiki 打开全文与来源。');if(!catalog.length)recent.append(empty('还没有 Wiki 页面。先捕获证据，再创建摄取计划。'));catalog.slice(0,5).forEach(row=>recent.append(recordButton({id:row.id,title:row.title,snippet:row.summary,...row})));out.append(recent);return out;}
+async function usagePanel(){
+ const panel=card('操作用量','本机累计记录的操作次数，含重复请求。未记录的操作不计入，数据可能不完整。');
+ const labels={capture:'保存证据',propose:'提交候选',approve:'批准记忆',reject:'退回候选',forget:'撤回记忆',feedback:'反馈',wiki_apply:'应用 Wiki 计划',remote_sync:'远程同步'};
+ try{
+  const {rows,sampledAt}=await api('usage');
+  const table=el('table','usage'),head=el('tr');
+  for(const label of ['操作','成功','出错','拒绝访问'])head.append(el('th','',label));
+  table.append(head);
+  const high=Math.max(1,...rows.map(r=>r.success));
+  for(const row of rows){
+   const line=el('tr'),name=el('th','',labels[row.operation]),bar=el('meter');
+   bar.max=high;bar.value=row.success;bar.setAttribute('aria-label',labels[row.operation]+'成功次数');name.append(bar);
+   line.append(name,el('td','',row.success),el('td','',row.error),el('td','',row.denied));table.append(line);
+  }
+  panel.append(table,el('small','muted','统计时间 '+stamp(sampledAt)));
+ }catch{panel.append(empty('暂时无法读取统计。'));}
+ return panel;
+}
+async function overview(){const [memories,candidates,evidence,catalog]=await Promise.all([api('records',{collection:'memories',limit:1}),api('records',{collection:'candidates',status:'pending',limit:1}),api('records',{collection:'evidence',limit:1}),api('catalog')]);const out=el('div'),stats=el('div','stats');[['正式记忆',memories.total],['待审核',candidates.total],['原始证据',evidence.total],['Wiki 页面',catalog.length]].forEach(([label,value])=>{const s=el('div','stat');s.append(el('span','muted',label),el('strong','',value),el('small','','当前身份可见'));stats.append(s);});out.append(stats);const grid=el('div','grid'),hero=card('从资料到知识，保留每一步。','捕获不是记住。经过来源核验与审核，资料才成为可复用的知识。');hero.classList.add('hero');const flow=el('div','flow');['01 原始证据','→','02 候选 / 编译','→','03 正式知识'].forEach(t=>flow.append(el('span','',t)));hero.append(flow);grid.append(hero);const policy=card('你的访问边界','权限来自服务启动环境，网页无法提升权限。');principal.permissions.forEach(v=>policy.append(tag(v)));policy.append(el('p','', '作用域：'+principal.scopes.join(' / ')+' · 最高敏感级别：'+principal.maxSensitivity));grid.append(policy);out.append(grid);if(can('admin')&&principal.maxSensitivity==='secret'&&['project','team','public','user'].every(s=>principal.scopes.includes(s)))out.append(await usagePanel());const recent=card('最近的知识页面','按授权目录展示，可从 LLM Wiki 打开全文与来源。');if(!catalog.length)recent.append(empty('还没有 Wiki 页面。先捕获证据，再创建摄取计划。'));catalog.slice(0,5).forEach(row=>recent.append(recordButton({id:row.id,title:row.title,snippet:row.summary,...row})));out.append(recent);return out;}
 function recordButton(row,onChanged){const b=button('',()=>openDocument(row.id,onChanged));b.className='record';const line=el('div','row-head');line.append(el('strong','',row.title||row.key||row.id),el('small','',row.createdAt?stamp(row.createdAt):row.pageType||''));b.append(line);[row.status,row.scope,row.sensitivity].filter(Boolean).forEach(v=>b.append(tag(v)));if(row.type==='memory')b.append(memoryTime(row));if(row.snippet)b.append(el('p','',row.snippet));return b;}
 function utcInput(value){return value?new Date(value).toISOString().slice(0,-1):'';}
 function utcTimestamp(value){

@@ -63,6 +63,14 @@ const routes: Record<string, Route> = {
       scope: item.scope as typeof scopes[number], sensitivity: item.sensitivity as typeof sensitivities[number] });
     return result;
   }),
+  usage: route('admin', empty, async vault => {
+    const config = await vault.config();
+    authorize(vault.principal, 'admin', { tenantId: config.tenantId });
+    if (vault.principal.maxSensitivity !== 'secret' || !scopes.every(s => vault.principal.scopes.includes(s))) {
+      throw new AgentMemoryError('AUTHORIZATION_DENIED', 'Full vault coverage required');
+    }
+    return vault.telemetry.usage();
+  }),
   session: route('read', empty, async vault => ({ principal: vault.principal, name: (await vault.settings()).values.name })),
   records: route('read', z.object({ collection: z.enum(['evidence', 'candidates', 'memories']),
     offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(30),
@@ -127,7 +135,7 @@ const routes: Record<string, Route> = {
 // These routes never perform canonical mutations. Use the cross-process writer
 // lock, not just an HTTP queue, so CLI/Harness writers also remain invisible
 // until their transaction settles. Existing mutations already own this lock.
-const snapshotRoutes = new Set(['session', 'records', 'get', 'settings', 'catalog', 'rules',
+const snapshotRoutes = new Set(['session', 'usage', 'records', 'get', 'settings', 'catalog', 'rules',
   'ingest', 'query', 'file', 'lint', 'history', 'doctor', 'reindex', 'remote-status']);
 
 async function settledRead<T>(vault: MemoryVault, action: () => Promise<T>, diagnostics = false, permission: Permission = 'read'): Promise<T> {
