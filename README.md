@@ -1,116 +1,49 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="MemoBranch Logo" width="156">
+<img src="assets/logo.png" alt="MemoBranch" width="104">
 
 # MemoBranch
 
-### Memory that branches with your agents.
+## Git for AI Agent Memory
 
 **English** · [简体中文](README_CN.md)
 
-Auditable, searchable, portable long-term memory for AI agents
-
-**Markdown is the source of truth · Git tracks every change · LLMs provide optional enhancements**
+See what your agent learned, check the source, and decide what it should remember.
 
 <p>
-  <img src="https://img.shields.io/badge/version-1.1.0-6C63FF?style=flat-square" alt="Version 1.1.0">
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A520-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 20+">
-  <img src="https://img.shields.io/badge/TypeScript-6.x-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript">
-  <img src="https://img.shields.io/badge/Git-native-F05032?style=flat-square&logo=git&logoColor=white" alt="Git native">
-  <img src="https://img.shields.io/badge/MCP-ready-111827?style=flat-square" alt="MCP ready">
-  <img src="https://img.shields.io/badge/DeepSeek%20Harness-plugin-4D6BFE?style=flat-square" alt="DeepSeek Harness plugin">
   <a href="https://github.com/sens-io/memobranch/actions/workflows/ci.yml"><img src="https://github.com/sens-io/memobranch/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="openspec/changes/align-karpathy-llm-wiki/verification.md"><img src="https://img.shields.io/badge/local%20verification-documented-22C55E?style=flat-square" alt="Local verification documented"></a>
   <img src="https://img.shields.io/badge/license-MIT-2563EB?style=flat-square" alt="MIT License">
-  <a href="https://github.com/sens-io/memobranch/stargazers"><img src="https://img.shields.io/github/stars/sens-io/memobranch?style=flat-square&logo=github" alt="GitHub Stars"></a>
 </p>
 
-<p>
-  <a href="#-why-memobranch">Why MemoBranch</a> •
-  <a href="#-core-capabilities">Capabilities</a> •
-  <a href="#-quick-start">Quick Start</a> •
-  <a href="#-web-management">Web Console</a> •
-  <a href="#-how-it-works">Architecture</a> •
-  <a href="#-deepseek-harness-plugin">DeepSeek Harness</a> •
-  <a href="#-mcp-integration">MCP</a> •
-  <a href="#-production-operations">Operations</a>
-</p>
+[Quick start](#-quick-start) · [Connect an agent](docs/integrations.md) · [Memory branches](docs/memory-branches.md) · [MCP](#-mcp-integration) · [Operations](#-production-operations)
 
 </div>
 
----
+**“Why does my agent think we keep backups for 30 days?”** Last week the policy said seven. You need to know which source changed before the next agent repeats the claim.
 
-MemoBranch is a local-first long-term memory layer designed for AI agents and production use cases. It organizes conversational evidence, candidate knowledge, and canonical memories into a human-readable Markdown Wiki, with Git providing versioning, attribution, rollback, and cross-machine synchronization.
+MemoBranch keeps long-term memory in a local Markdown Wiki backed by Git. Follow a claim to its evidence, compare revisions, and review conflicting updates before they replace approved knowledge.
 
-Inspired by [OpenKnowledge](https://github.com/inkeep/open-knowledge)'s Git + LLM Wiki approach, MemoBranch is an independent implementation and includes none of its source code. Development follows the [OpenSpec](https://github.com/Fission-AI/OpenSpec) workflow: proposal → specs → design → tasks → implementation → verification. Acceptance status for each capability is determined by the verification record for the corresponding version.
+![MemoBranch demo showing a review, an offline source lookup and Git history](docs/images/memobranch-demo.gif)
 
-> **Core design constraint:** The LLM Wiki follows [Karpathy's method](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f): continuously compile and maintain interconnected, source-backed knowledge—not just vector search. Incremental cross-source compilation, explicit answer filing, and semantic Lint have passed local functional acceptance and isolated independent review. See the [core design](docs/design/llm-wiki-core.md) and [criterion-by-criterion verification record](openspec/changes/align-karpathy-llm-wiki/verification.md). Local acceptance does not establish GitHub-hosted CI results, real-model quality, or production release validation.
-
-> [!IMPORTANT]
-> An LLM is not a source of truth. Capture, review, Git versioning, recovery, Chinese/English retrieval, and DeepSeek Harness and MCP integration remain fully functional without a model API.
-
-For the journey from raw sources to a maintained knowledge network, see the [Ingest / Query / Lint guide](docs/wiki.md): inspect a multi-page plan before explicitly applying it. Ordinary queries are read-only; answer filing and Lint repairs require separate authorization. Model-driven compilation, question answering, and semantic analysis require a chat model; structural checks and the existing memory workflows do not.
-
-## 💡 Why MemoBranch
-
-Agent memory is often just a vector database, leaving basic questions unanswered: Where did this information come from? Why is it trustworthy? Who changed it? How are conflicts handled?
-
-MemoBranch turns memory into a governed knowledge chain:
-
-```mermaid
-flowchart LR
-    A[Conversations / Tool Results / Human Input] --> B[Evidence<br/>Immutable Sources]
-    B --> C[Candidate<br/>Pending Review]
-    C -->|Approve / Consolidate| D[Wiki Memory<br/>Canonical Knowledge]
-    C -->|Insufficient Evidence / Conflict| E[Review Queue<br/>Human Review]
-    D --> F[Lexical + Semantic + Graph<br/>Hybrid Retrieval]
-    F --> G[Agent Context<br/>Permission-Filtered Context]
-    D --> H[Git History<br/>Attribution / Rollback / Sync]
-```
-
-| Common question | How MemoBranch handles it |
-| --- | --- |
-| “Where did this memory come from?” | Every canonical memory retains evidence references and Git history |
-| “What if new information conflicts with existing knowledge?” | It enters the review queue instead of silently overwriting existing knowledge |
-| “Can an agent declare itself an administrator?” | No. Identity and permissions are determined by server-side configuration |
-| “Can secrets end up in Git or a vector database?” | Sensitive content is envelope-encrypted, logical keys use opaque paths, and protected content is excluded from indexes and generated files |
-| “What if the process crashes halfway through a write?” | A write-ahead transaction journal supports exact rollback or complete replay |
-| “Can I still search if the model API goes down?” | Retrieval falls back to deterministic Chinese/English lexical search |
-
-## ✨ Core Capabilities
-
-| | Capability | Description |
-| :---: | --- | --- |
-| 📚 | **Git-native Wiki** | Markdown is authoritative; every logical change has an attributed Git commit |
-| 🕸️ | **Cross-source knowledge compilation** | Rules and catalogs guide incremental maintenance of source, entity, concept, synthesis, comparison, and query pages; multi-page changes commit atomically |
-| 💬 | **Source-backed answers and filing** | Navigate before reading pages, bind answers to actual cited revisions, and preserve source restrictions and uncertainty when explicitly saving |
-| 🧭 | **Structural and semantic maintenance** | Structural checks work without a model; models propose evidence-backed maintenance suggestions, with separate authorization required for repairs |
-| 🧾 | **Evidence-driven memory** | `evidence → candidates → wiki`, preserving sources, confidence, conditions, and revision chains |
-| 🛡️ | **Server-side access control** | Authorize by permission, scope, sensitivity, and tenant before reading content |
-| 🔐 | **Policy-driven envelope encryption** | Per-record DEKs and AES-256-GCM for any sensitivity level selected by policy, with cryptographic erasure |
-| 🔎 | **Hybrid retrieval** | CJK/English lexical search, optional embeddings, Wiki link expansion, and incremental indexing |
-| 🔄 | **Remote Git synchronization** | Ahead/behind/diverged states, fast-forward updates, regular merges, conflict aborts, and controlled pushes |
-| 🧯 | **Crash recovery** | Journal multi-file writes before atomic replacement; automatically roll back or replay on startup |
-| 🔌 | **CLI + agent plugins** | CLI, MCP, and a native DeepSeek Harness plugin share stable errors and least-privilege contracts |
-| 📈 | **Production observability** | A single-instance maintenance service, `/healthz`, Prometheus `/metrics`, and redacted audit logs |
-| 🧩 | **OpenSpec-driven development** | Traceable proposals, specifications, designs, tasks, verification evidence, and archives |
-
-> [!NOTE]
-> MemoBranch is a local service with one tenant per vault. The local Web console provides structured management, not arbitrary file editing. It does not include a hosted control plane, multi-tenant database, distributed write consensus, or automatic semantic conflict resolution.
+*The offline Atlas demo uses sample records. The console is in Chinese with English captions.*
 
 ## 🚀 Quick Start
 
-### Try a temporary vault
-
-With Node.js 20+ and Git on your PATH, run the 1.1.0 demo. The first run downloads the package from npm.
+With Node.js 20+ and Git installed, run the demo from a checkout containing the 1.1.0 changes.
 
 ```bash
-npx --yes memobranch@1.1.0 demo
+npm ci
+node dist/cli.js demo
 ```
 
-Open the local URL printed in your terminal and enter the token from the same session. In **审核队列** (Review queue), approve the Atlas recovery drill. In **LLM Wiki**, ask “How long are Atlas backups kept?” The demo quotes the original source without a model key. Use sample data only. Ctrl+C shuts down the console and removes its temporary vault.
+Once 1.1.0 is available on [npm](https://www.npmjs.com/package/memobranch), you can skip the checkout and run `npx --yes memobranch@1.1.0 demo`.
 
-![MemoBranch demo overview with memory counts and operation statistics](docs/images/web-overview.jpg)
+1. Open the local URL and enter the token printed in the same terminal.
+2. In **审核队列** (Review), inspect the Atlas recovery drill and approve it. The approved count goes from one to two.
+3. In **LLM Wiki**, ask “How long are Atlas backups kept?” The offline demo quotes the source, which says **7 days**. Check **运维记录** (Operations) for the Git history.
+
+Use sample data only. Ctrl+C shuts down the demo and removes its temporary vault.
 
 [Demo walkthrough](docs/demo.md) · [Release notes](CHANGELOG.md) · [Connect an agent](docs/integrations.md)
 
@@ -128,7 +61,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-For a pinned installation, use `npm install -g memobranch@1.1.0`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
+Once published, pin the demo release with `npm install -g memobranch@1.1.0`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
 
 #### From Source (Development)
 
@@ -193,7 +126,66 @@ amem doctor --root ~/my-agent-memory --json
 
 Get the Python adapter, Compose files and evaluation scripts from the source repository. Automatic capture is off by default. Imported evidence still requires review before promotion.
 
+## 💡 Why MemoBranch
+
+**Review a proposed change like a pull request.** Two agents can draft updates against the same approved Wiki. Each [memory branch](docs/memory-branches.md) holds an encrypted proposal. A reviewer can comment, return a page for changes, or approve every page and merge. Only the merge updates the Wiki and its Git history. Creating a proposal does not create a Git branch or duplicate raw evidence.
+
+For a single memory, the path is shorter.
+
+```mermaid
+flowchart LR
+    A[Conversations / Tool Results / Human Input] --> B[Evidence<br/>Immutable Sources]
+    B --> C[Candidate<br/>Pending Review]
+    C -->|Approve / Consolidate| D[Wiki Memory<br/>Canonical Knowledge]
+    C -->|Insufficient Evidence / Conflict| E[Review Queue<br/>Human Review]
+    D --> F[Lexical + Semantic + Graph<br/>Hybrid Retrieval]
+    F --> G[Agent Context<br/>Permission-Filtered Context]
+    D --> H[Git History<br/>Attribution / Rollback / Sync]
+```
+
+| Common question | How MemoBranch handles it |
+| --- | --- |
+| “Where did this memory come from?” | Every canonical memory retains evidence references and Git history |
+| “What if new information conflicts with existing knowledge?” | It enters the review queue instead of silently overwriting existing knowledge |
+| “Can an agent declare itself an administrator?” | No. Identity and permissions are determined by server-side configuration |
+| “Can secrets end up in Git or a vector database?” | Sensitive content is envelope-encrypted, logical keys use opaque paths, and protected content is excluded from indexes and generated files |
+| “What if the process crashes halfway through a write?” | A write-ahead transaction journal supports exact rollback or complete replay |
+| “Can I still search if the model API goes down?” | Retrieval falls back to deterministic Chinese/English lexical search |
+
+## ✨ Core Capabilities
+
+| | Capability | Description |
+| :---: | --- | --- |
+| 📚 | **Git-native Wiki** | Markdown is authoritative; every logical change has an attributed Git commit |
+| 🕸️ | **Cross-source knowledge compilation** | Rules and catalogs guide incremental maintenance of source, entity, concept, synthesis, comparison, and query pages; multi-page changes commit atomically |
+| 💬 | **Source-backed answers and filing** | Navigate before reading pages, bind answers to actual cited revisions, and preserve source restrictions and uncertainty when explicitly saving |
+| 🧭 | **Structural and semantic maintenance** | Structural checks work without a model; models propose evidence-backed maintenance suggestions, with separate authorization required for repairs |
+| 🧾 | **Evidence-driven memory** | `evidence → candidates → wiki`, preserving sources, confidence, conditions, and revision chains |
+| 🛡️ | **Server-side access control** | Authorize by permission, scope, sensitivity, and tenant before reading content |
+| 🔐 | **Policy-driven envelope encryption** | Per-record DEKs and AES-256-GCM for any sensitivity level selected by policy, with cryptographic erasure |
+| 🔎 | **Hybrid retrieval** | CJK/English lexical search, optional embeddings, Wiki link expansion, and incremental indexing |
+| 🔄 | **Remote Git synchronization** | Ahead/behind/diverged states, fast-forward updates, regular merges, conflict aborts, and controlled pushes |
+| 🧯 | **Crash recovery** | Journal multi-file writes before atomic replacement; automatically roll back or replay on startup |
+| 🔌 | **CLI + agent plugins** | CLI, MCP, and a native DeepSeek Harness plugin share stable errors and least-privilege contracts |
+| 📈 | **Production observability** | A single-instance maintenance service, `/healthz`, Prometheus `/metrics`, and redacted audit logs |
+| 🧩 | **OpenSpec-driven development** | Traceable proposals, specifications, designs, tasks, verification evidence, and archives |
+
+> [!NOTE]
+> MemoBranch is a local service with one tenant per vault. The local Web console provides structured management, not arbitrary file editing. It does not include a hosted control plane, multi-tenant database, distributed write consensus, or automatic semantic conflict resolution.
+
 ## 🏗 How It Works
+
+MemoBranch is a local-first long-term memory layer designed for AI agents and production use cases. It organizes conversational evidence, candidate knowledge, and canonical memories into a human-readable Markdown Wiki, with Git providing versioning, attribution, rollback, and cross-machine synchronization.
+
+Inspired by [OpenKnowledge](https://github.com/inkeep/open-knowledge)'s Git + LLM Wiki approach, MemoBranch is an independent implementation and includes none of its source code. Development follows the [OpenSpec](https://github.com/Fission-AI/OpenSpec) workflow: proposal → specs → design → tasks → implementation → verification. Acceptance status for each capability is determined by the verification record for the corresponding version.
+
+> **Core design constraint:** The LLM Wiki follows [Karpathy's method](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f): continuously compile and maintain interconnected, source-backed knowledge—not just vector search. Incremental cross-source compilation, explicit answer filing, and semantic Lint have passed local functional acceptance and isolated independent review. See the [core design](docs/design/llm-wiki-core.md) and [criterion-by-criterion verification record](openspec/changes/align-karpathy-llm-wiki/verification.md). Local acceptance does not establish GitHub-hosted CI results, real-model quality, or production release validation.
+
+> [!IMPORTANT]
+> An LLM is not a source of truth. Capture, review, Git versioning, recovery, Chinese/English retrieval, and DeepSeek Harness and MCP integration remain fully functional without a model API.
+
+For the journey from raw sources to a maintained knowledge network, see the [Ingest / Query / Lint guide](docs/wiki.md): inspect a multi-page plan before explicitly applying it. Ordinary queries are read-only; answer filing and Lint repairs require separate authorization. Model-driven compilation, question answering, and semantic analysis require a chat model; structural checks and the existing memory workflows do not.
+
 
 ### System Architecture
 
