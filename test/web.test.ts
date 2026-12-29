@@ -89,6 +89,8 @@ test('usage dashboard restricts aggregate counts and excludes arbitrary metric n
   assert.equal((await call(restricted, 'usage')).status, 403);
   const reader = await start({ ...vault.principal, permissions: ['read'], tenantId: (await vault.config()).tenantId });
   assert.equal((await call(reader, 'usage')).status, 403);
+  await writeFile(vault.telemetry.metricsPath, '{broken');
+  assert.notEqual((await call(admin, 'usage')).status, 200);
 });
 
 test('CLI demo isolates the caller vault and removes the temporary vault on shutdown', { timeout: 30000 }, async t => {
@@ -97,9 +99,12 @@ test('CLI demo isolates the caller vault and removes the temporary vault on shut
   const scratch = join(process.cwd(), '.scratch');
   await mkdir(scratch, { recursive: true });
   const temp = await mkdtemp(join(scratch, 'test-demo-'));
+  const objects = join(temp, 'outside-objects');
+  await mkdir(objects);
   t.after(() => rm(temp, { recursive: true, force: true }));
   const child = spawn(process.execPath, [join(process.cwd(),'dist/cli.js'), 'demo'], {
     cwd: root, env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp, AMEM_MASTER_KEY: 'bad-key',
+      GIT_INDEX_FILE: join(temp, 'outside-index'), GIT_OBJECT_DIRECTORY: objects,
       AMEM_LLM_API_KEY: 'invalid', AMEM_SHARED_WIKI_CONFIG: '/unused', AMEM_PERMISSIONS: 'read' }
   });
   const exit = once(child, 'exit');
@@ -127,6 +132,8 @@ test('CLI demo isolates the caller vault and removes the temporary vault on shut
     await exit;
   }
   assert.equal((await readdir(temp)).filter(f => f.startsWith('memobranch-demo-')).length, 0);
+  assert.deepEqual(await readdir(objects), []);
+  assert.ok(!(await readdir(temp)).includes('outside-index'));
   assert.equal(await vault.git.run(['rev-parse','HEAD']), head);
   assert.equal((await vault.listRecords({ collection:'evidence' })).total, 0);
 });

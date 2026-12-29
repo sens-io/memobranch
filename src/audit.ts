@@ -92,7 +92,7 @@ export class OperationsTelemetry {
 
   async usage() {
     const names = ['capture','propose','approve','reject','forget','feedback','wiki_apply','remote_sync'];
-    const counters = (await this.readMetrics()).counters;
+    const counters = (await this.readMetrics(true)).counters;
     const rows = names.map(operation => {
       const count = (outcome: string) => {
         const value = counters['operations_' + operation + '_' + outcome];
@@ -112,13 +112,15 @@ export class OperationsTelemetry {
     ].join('\n');
   }
 
-  private async readMetrics(): Promise<MetricsState> {
-    if (!existsSync(this.metricsPath)) return { version: 1, counters: {}, gauges: {} };
+  private async readMetrics(strict = false): Promise<MetricsState> {
     try {
       const value = JSON.parse(await readFile(this.metricsPath, 'utf8')) as MetricsState;
       if (value.version !== 1 || !value.counters || !value.gauges) throw new Error('Unsupported metrics state');
+      if (strict && (typeof value.counters !== 'object' || Array.isArray(value.counters) ||
+        Object.values(value.counters).some(count => !Number.isSafeInteger(count) || count < 0))) throw new Error('Invalid usage counters');
       return value;
-    } catch {
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Usage unavailable');
       return { version: 1, counters: {}, gauges: {} };
     }
   }

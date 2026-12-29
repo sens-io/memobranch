@@ -55,6 +55,8 @@ import { reviewDiff } from './review-diff.js';
 import { assertWikiImportTime, isWikiImportUri, readWikiImportArtifact, wikiImportRestrictions } from './wiki-import-artifact.js';
 
 export interface MemoryVaultOptions {
+  /** @internal Do not inherit Git paths or user configuration in a disposable demo. */
+  isolatedGit?: boolean;
   llm?: LlmClient;
   principal?: Principal;
   masterKey?: string;
@@ -385,7 +387,7 @@ export class MemoryVault {
     const bound = async (ceiling: WikiJobCeiling, review = false) => {
       const config = await this.config();
       if (review) for (const scope of ceiling.scopes) authorize(this.principal, 'review', { tenantId: config.tenantId, scope, sensitivity: ceiling.maxSensitivity });
-      return new MemoryVault(this.root, { llm: this.llm, ...(this.journalKey === undefined ? {} : { masterKey: this.journalKey }),
+      return new MemoryVault(this.root, { llm: this.llm, isolatedGit: this.git.isolated, ...(this.journalKey === undefined ? {} : { masterKey: this.journalKey }),
         principal: { id: this.principal.id, name: this.principal.name, tenantId: config.tenantId,
           ...(this.principal.email === undefined ? {} : { email: this.principal.email }),
           permissions: review ? ['read', 'review'] : ['read', 'write'], scopes: [...ceiling.scopes], maxSensitivity: ceiling.maxSensitivity } });
@@ -463,7 +465,7 @@ export class MemoryVault {
     const normalized = options instanceof LlmClient ? { llm: options } : options;
     this.llm = normalized.llm ?? new LlmClient();
     this.principal = normalized.principal ?? localAdminPrincipal();
-    this.git = new GitStore(this.root);
+    this.git = new GitStore(this.root, normalized.isolatedGit);
     this.journalKey = normalized.masterKey ?? process.env.AMEM_MASTER_KEY;
     this.encryption = new EncryptionManager(this.root, this.journalKey);
     this.telemetry = new OperationsTelemetry(this.root);

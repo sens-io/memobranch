@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
 import { LlmClient } from './llm.js';
 import { MemoryVault } from './vault.js';
 import { startWebServer, type WebHandle } from './web.js';
@@ -32,7 +32,7 @@ class DemoClient extends LlmClient {
 
 export async function startDemo(port = 0): Promise<WebHandle> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new AgentMemoryError('CONFIG_INVALID', 'Invalid demo port');
-  const root = await mkdtemp(join(tmpdir(), 'memobranch-demo-'));
+  const root = await mkdtemp(resolve(tmpdir(), 'memobranch-demo-'));
   const identity = await lstat(root);
   const cleanup = async () => {
     const current = await lstat(root);
@@ -42,7 +42,7 @@ export async function startDemo(port = 0): Promise<WebHandle> {
     await rm(root, { recursive: true, force: true });
   };
   try {
-    const options = { masterKey: randomBytes(32).toString('hex'), llm: new DemoClient(),
+    const options = { isolatedGit: true, masterKey: randomBytes(32).toString('hex'), llm: new DemoClient(),
       principal: localAdminPrincipal({ id: 'demo', name: 'Demo' }), sharedWikiConfig: '', port };
     const vault = new MemoryVault(root, options);
     await vault.initialize('离线演示 · 退出后删除 · 请勿输入真实数据');

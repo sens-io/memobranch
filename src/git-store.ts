@@ -1,4 +1,5 @@
 import { AsyncResource } from 'node:async_hooks';
+import { devNull } from 'node:os';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
 import { access, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
@@ -53,7 +54,7 @@ interface SyncIntent {
 export class GitStore {
   readonly gitDir: string;
 
-  constructor(readonly root: string) {
+  constructor(readonly root: string, readonly isolated = false) {
     this.gitDir = join(root, '.amem', 'git');
   }
 
@@ -73,7 +74,8 @@ export class GitStore {
       const stdout = await executeGit(args, {
         cwd: this.root,
         env: {
-          ...process.env,
+          ...(this.isolated ? { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+            GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' } : process.env),
           GIT_TERMINAL_PROMPT: '0',
           GIT_DIR: this.gitDir,
           GIT_WORK_TREE: args[0] === 'init' ? undefined : this.root,
