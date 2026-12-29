@@ -193,7 +193,7 @@ amem doctor --root ~/my-agent-memory --json
 
 Get the Python adapter, Compose files and evaluation scripts from the source repository. Automatic capture is off by default. Imported evidence still requires review before promotion.
 
-## 🏗️ How It Works
+## 🏗 How It Works
 
 ### System Architecture
 

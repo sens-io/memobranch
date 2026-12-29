@@ -193,7 +193,7 @@ amem doctor --root ~/my-agent-memory --json
 
 Python 适配器、Compose 文件与评测脚本请从源码仓库获取。自动采集默认关闭，导入资料后仍需审核才能成为正式知识。
 
-## 🏗️ 工作原理
+## 🏗 工作原理
 
 ### 系统架构
 
