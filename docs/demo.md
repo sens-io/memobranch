@@ -12,3 +12,5 @@ Use only synthetic data. A crash or forced termination may leave a directory sta
 ## Usage dashboard
 
 Overview shows local cumulative counts for eight operations, split by success, error and access denial. It requires admin permission, all scopes and secret clearance. The dashboard includes retries and counts only operations recorded by local telemetry. Preflight refusals and unrecorded events may be absent. These counters measure operations, not unique users, token consumption or charges. Use the [evaluation reports](../evaluation/README.md) for provider usage.
+
+If an existing `.amem/metrics.json` is unreadable or malformed, the dashboard shows an error and the metrics endpoint returns no samples. MemoBranch skips statistic updates and preserves the file. Stop writers, keep a copy of the damaged file and restore a known-good copy to resume counting. Missed counts are not replayed.

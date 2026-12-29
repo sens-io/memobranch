@@ -569,6 +569,39 @@ test('only the maintenance lease owner can release a live lease', async () => {
   await afterFailureHandle.stop();
 });
 
+test('damaged metrics survive concurrent updates and committed writes until repaired', async () => {
+  const vault = await freshVault();
+  const { telemetry } = vault;
+  const valid = { version: 1, counters: { operations_capture_success: 8 }, gauges: { index_documents: 2 } };
+  for (const damaged of [
+    '{broken',
+    JSON.stringify({ ...valid, version: 2 }),
+    JSON.stringify({ ...valid, counters: [] }),
+    JSON.stringify({ ...valid, counters: { operations_capture_success: -1 } }),
+    JSON.stringify({ ...valid, gauges: [] }),
+    JSON.stringify({ ...valid, gauges: { index_documents: 'missing' } }),
+  ]) {
+    await writeFile(telemetry.metricsPath, damaged);
+    await Promise.all([telemetry.increment('operations_capture_success'), telemetry.gauge('index_documents', 3)]);
+    assert.equal(await readFile(telemetry.metricsPath, 'utf8'), damaged);
+    await assert.rejects(telemetry.usage(), /Usage unavailable/);
+    assert.equal(await telemetry.prometheus(), '');
+  }
+
+  const capture = await vault.capture({ content: 'Capture with damaged metrics', scope: 'project', sensitivity: 'internal', extract: false });
+  assert.ok(existsSync(join(vault.root, capture.evidencePath)));
+  assert.match(await readFile(telemetry.auditPath, 'utf8'), /"operation":"capture","outcome":"success"/);
+  await assert.rejects(telemetry.usage(), /Usage unavailable/);
+
+  await writeFile(telemetry.metricsPath, JSON.stringify(valid));
+  await Promise.all([telemetry.increment('operations_capture_success'), telemetry.gauge('index_documents', 3)]);
+  assert.equal((await telemetry.usage()).rows.find(row => row.operation === 'capture')?.success, 9);
+  assert.match(await telemetry.prometheus(), /agent_memory_index_documents 3/);
+  await telemetry.increment('operations_capture_success', Number.MAX_SAFE_INTEGER);
+  await telemetry.increment('operations_capture_success', NaN);
+  assert.equal((await telemetry.usage()).rows.find(row => row.operation === 'capture')?.success, 9);
+});
+
 test('concurrent metrics and audit writes preserve every accepted update', async () => {
   const root = await mkdtemp(join(tmpdir(), 'memobranch-telemetry-audit-'));
   roots.push(root);

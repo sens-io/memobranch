@@ -14,6 +14,10 @@ The console SHALL show recorded operation successes, errors and denials to admin
 - **WHEN** a principal lacks any scope or secret clearance
 - **THEN** deny vault-wide aggregate access and omit the dashboard from the overview
 
+#### Scenario: Damaged statistics
+- **WHEN** existing counters or gauges cannot be read or have an unsupported format
+- **THEN** preserve the file, show usage as unavailable and allow memory operations to finish without resetting counters
+
 ### Requirement: Isolated interactive demo
 The CLI SHALL offer a temporary interactive console with synthetic data and a local model substitute.
 

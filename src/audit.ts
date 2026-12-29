@@ -73,9 +73,13 @@ export class OperationsTelemetry {
   async increment(name: string, amount = 1): Promise<void> {
     await withFileLock(this.metricsLockPath, async () => {
       const state = await this.readMetrics();
+      if (!state) return;
       const key = metricName(name);
-      if (!(key in state.counters) && Object.keys(state.counters).length >= MAX_METRICS) return;
-      state.counters[key] = (state.counters[key] ?? 0) + amount;
+      const exists = Object.hasOwn(state.counters, key);
+      if (!exists && Object.keys(state.counters).length >= MAX_METRICS) return;
+      const next = (exists ? state.counters[key]! : 0) + amount;
+      if (!Number.isSafeInteger(next) || next < 0) return;
+      state.counters[key] = next;
       await writeText(this.metricsPath, `${JSON.stringify(state, null, 2)}\n`);
     }, 30_000);
   }
@@ -83,6 +87,7 @@ export class OperationsTelemetry {
   async gauge(name: string, value: number): Promise<void> {
     await withFileLock(this.metricsLockPath, async () => {
       const state = await this.readMetrics();
+      if (!state) return;
       const key = metricName(name);
       if (!(key in state.gauges) && Object.keys(state.gauges).length >= MAX_METRICS) return;
       state.gauges[key] = Number.isFinite(value) ? value : 0;
@@ -92,7 +97,9 @@ export class OperationsTelemetry {
 
   async usage() {
     const names = ['capture','propose','approve','reject','forget','feedback','wiki_apply','remote_sync'];
-    const counters = (await this.readMetrics(true)).counters;
+    const state = await this.readMetrics();
+    if (!state) throw new Error('Usage unavailable');
+    const { counters } = state;
     const rows = names.map(operation => {
       const count = (outcome: string) => {
         const value = counters['operations_' + operation + '_' + outcome];
@@ -105,6 +112,7 @@ export class OperationsTelemetry {
 
   async prometheus(): Promise<string> {
     const state = await this.readMetrics();
+    if (!state) return '';
     return [
       ...Object.entries(state.counters).map(([name, value]) => `agent_memory_${name}_total ${value}`),
       ...Object.entries(state.gauges).map(([name, value]) => `agent_memory_${name} ${value}`),
@@ -112,15 +120,17 @@ export class OperationsTelemetry {
     ].join('\n');
   }
 
-  private async readMetrics(strict = false): Promise<MetricsState> {
+  private async readMetrics(): Promise<MetricsState | null> {
     try {
       const value = JSON.parse(await readFile(this.metricsPath, 'utf8')) as MetricsState;
-      if (value.version !== 1 || !value.counters || !value.gauges) throw new Error('Unsupported metrics state');
-      if (strict && (typeof value.counters !== 'object' || Array.isArray(value.counters) ||
-        Object.values(value.counters).some(count => !Number.isSafeInteger(count) || count < 0))) throw new Error('Invalid usage counters');
+      if (value?.version !== 1 || !value.counters || typeof value.counters !== 'object' || Array.isArray(value.counters) ||
+        !value.gauges || typeof value.gauges !== 'object' || Array.isArray(value.gauges) ||
+        Object.values(value.counters).some(count => !Number.isSafeInteger(count) || count < 0) ||
+        Object.values(value.gauges).some(gauge => !Number.isFinite(gauge))) return null;
       return value;
     } catch (error) {
-      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Usage unavailable');
+      // A missing file can be initialized. Preserve unreadable state for operator recovery.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
       return { version: 1, counters: {}, gauges: {} };
     }
   }
