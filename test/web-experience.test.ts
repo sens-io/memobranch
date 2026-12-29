@@ -8,6 +8,7 @@ import type { ExperienceRunner, ExperienceSuite, ExperienceTraceInput } from '..
 import type { Principal } from '../src/policy.js';
 import { MemoryVault } from '../src/vault.js';
 import { startWebServer, type WebHandle, type WebOptions } from '../src/web.js';
+import { experienceDeadline } from './fixtures/experience-deadline.js';
 
 const trace = (taskId: string): ExperienceTraceInput => ({ family: 'labels', taskId, runId: taskId,
   context: 'Synthetic isolated ASCII label task.', actions: ['Trim surrounding whitespace', 'Uppercase'],
@@ -137,19 +138,32 @@ test('Web experience: failed cases and forged reports never export or disclose e
 });
 
 test('Web experience: timeout and shutdown abort only their own callback and cannot save a late report', async t => {
-  const { vault, start, plan } = await fixture(t), entered = deferred(), release = deferred();
-  let signal: AbortSignal | undefined;
-  const waiting: ExperienceRunner = async input => { signal = input.signal; entered.resolve(); await release.promise; return runner({ ...input, signal: new AbortController().signal }); };
+  const { start, plan } = await fixture(t), release = deferred(), deadline = experienceDeadline(t);
+  const signals: AbortSignal[] = [];
+  const entered = deferred(), secondEntered = deferred();
+  const waiting: ExperienceRunner = async input => {
+    signals.push(input.signal);
+    if (signals.length === 1) deadline.fire();
+    else if (signals.length === 2) entered.resolve();
+    else secondEntered.resolve();
+    await release.promise;
+    return runner({ ...input, signal: new AbortController().signal });
+  };
   t.after(() => release.resolve());
   const handle = await start({ experienceRunner: waiting });
-  const timed = await call(handle, 'experience-validate', { plan, suite, confirm: true, timeoutMs: 100 });
-  assert.equal(timed.body.error?.code, 'OPERATION_CANCELLED'); assert.equal(signal?.aborted, true);
+  const timed = await call(handle, 'experience-validate', { plan, suite, confirm: true, timeoutMs: deadline.timeoutMs });
+  assert.equal(timed.body.error?.code, 'OPERATION_CANCELLED'); assert.equal(signals[0]?.aborted, true);
   const pending = call(handle, 'experience-validate', { plan, suite, confirm: true }).catch(() => null);
-  // A real new callback, not the already-resolved first entry, must be observed.
-  const check = deferred(); const second = await start({ experienceRunner: async input => { check.resolve(); return waiting(input); } });
+  await Promise.race([entered.promise, pending.then(() => assert.fail('first request ended before evaluator entry'))]);
+  const second = await start({ experienceRunner: waiting });
   const stopped = call(second, 'experience-validate', { plan, suite, confirm: true }).catch(() => null);
-  await check.promise; const secondSignal = signal; await second.stop(); await stopped; assert.equal(secondSignal?.aborted, true);
-  await handle.stop(); await pending; release.resolve();
+  await Promise.race([secondEntered.promise, stopped.then(() => assert.fail('second request ended before evaluator entry'))]);
+  await second.stop(); await stopped;
+  assert.equal(signals[2]?.aborted, true);
+  assert.equal(signals[1]?.aborted, false);
+  await handle.stop(); await pending;
+  assert.equal(signals[1]?.aborted, true);
+  release.resolve();
   const inspector = await start(); assert.equal((await call(inspector, 'experience-records', { kind: 'validation' })).body.result.total, 0);
 });
 
