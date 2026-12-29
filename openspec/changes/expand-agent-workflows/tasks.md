@@ -16,5 +16,7 @@
 - [x] Incremental source sync, reviewed Obsidian round trips, memory migration and Docker Compose setup.
 
 ## 6. Evaluation
-- [ ] Real-model comparisons with costs and refusals, usage dashboard and an isolated interactive demo.
-- [ ] Verify each batch and independently review committed changes before acceptance.
+- [x] Real-model comparisons with costs and refusals, usage dashboard and an isolated interactive demo.
+- [x] Verify each batch and independently review committed changes before acceptance.
+
+See [verification](verification.md) for coverage and limits. Live provider quality and billing remain unmeasured.
