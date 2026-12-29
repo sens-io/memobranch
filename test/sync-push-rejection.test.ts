@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -95,6 +95,7 @@ async function assertRetryWorks(vault: MemoryVault, remote: string, remoteName: 
 
 test('a real pre-receive rejection restores pre-sync local state and permits the next capture and sync', async () => {
   const { vault, remote, remoteConfig, remoteHead, local, original } = await fixture();
+  await mkdir(join(remote, 'hooks'), { recursive: true });
   const hook = join(remote, 'hooks', 'pre-receive');
   await writeFile(hook, '#!/bin/sh\nprintf rejected > push-rejected\nexit 1\n');
   await chmod(hook, 0o755);

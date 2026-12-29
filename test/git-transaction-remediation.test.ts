@@ -26,6 +26,8 @@ async function temporary(name: string): Promise<string> {
 async function freshVault(): Promise<MemoryVault> {
   const vault = new MemoryVault(await temporary('vault'));
   await vault.initialize('boundary regression');
+  // Some Git installations ship no hook templates.
+  await mkdir(join(vault.git.gitDir, 'hooks'), { recursive: true });
   return vault;
 }
 

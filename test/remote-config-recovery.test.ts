@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
@@ -36,6 +36,7 @@ async function fixture() {
 }
 
 async function rejectCommit(vault: MemoryVault): Promise<string> {
+  await mkdir(join(vault.git.gitDir, 'hooks'), { recursive: true });
   const hook = join(vault.git.gitDir, 'hooks', 'pre-commit');
   await writeFile(hook, '#!/bin/sh\nexit 1\n');
   await chmod(hook, 0o755);

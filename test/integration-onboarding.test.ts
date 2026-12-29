@@ -115,7 +115,12 @@ test('preview is side-effect-free and a fresh launch uses a tenant-bound read-on
   assert.equal(plan.change, 'add');
   assert.equal(existsSync(join(options.configPath, '..')), false);
   assert.equal(plan.entry.env.AMEM_PERMISSIONS, 'read');
-  assert.doesNotMatch(JSON.stringify(plan.entry), /AMEM_MASTER_KEY|AMEM_LLM_API_KEY|OPENAI_API_KEY|review|admin/);
+  assert.doesNotMatch(JSON.stringify(plan.entry), /AMEM_MASTER_KEY|AMEM_LLM_API_KEY|OPENAI_API_KEY/);
+  assert.doesNotMatch(plan.entry.env.AMEM_PERMISSIONS, /review|admin/);
+  assert.deepEqual(Object.keys(plan.entry.env).sort(), [
+    'AMEM_ACTOR_ID', 'AMEM_ACTOR_NAME', 'AMEM_ALLOWED_SCOPES', 'AMEM_MAX_SENSITIVITY',
+    'AMEM_PERMISSIONS', 'AMEM_TENANT_ID', 'AMEM_VAULT',
+  ]);
   const principal = principalFromEnv(plan.entry.env);
   assert.deepEqual(principal.permissions, ['read']);
   assert.equal((await new MemoryVault(options.vaultRoot, { principal }).config()).tenantId, plan.entry.env.AMEM_TENANT_ID);
