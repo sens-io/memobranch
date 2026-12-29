@@ -122,7 +122,8 @@ export class OperationsTelemetry {
 
   private async readMetrics(): Promise<MetricsState | null> {
     try {
-      const value = JSON.parse(await readFile(this.metricsPath, 'utf8')) as MetricsState;
+      const bytes = await readFile(this.metricsPath);
+      const value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)) as MetricsState;
       if (value?.version !== 1 || !value.counters || typeof value.counters !== 'object' || Array.isArray(value.counters) ||
         !value.gauges || typeof value.gauges !== 'object' || Array.isArray(value.gauges) ||
         Object.values(value.counters).some(count => !Number.isSafeInteger(count) || count < 0) ||

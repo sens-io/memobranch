@@ -588,8 +588,12 @@ test('damaged metrics survive concurrent updates and committed writes until repa
     assert.equal(await telemetry.prometheus(), '');
   }
 
+  const invalidUtf8 = Buffer.from(JSON.stringify(valid));
+  invalidUtf8[invalidUtf8.indexOf('capture')] = 0xff;
+  await writeFile(telemetry.metricsPath, invalidUtf8);
   const capture = await vault.capture({ content: 'Capture with damaged metrics', scope: 'project', sensitivity: 'internal', extract: false });
   assert.ok(existsSync(join(vault.root, capture.evidencePath)));
+  assert.deepEqual(await readFile(telemetry.metricsPath), invalidUtf8);
   assert.match(await readFile(telemetry.auditPath, 'utf8'), /"operation":"capture","outcome":"success"/);
   await assert.rejects(telemetry.usage(), /Usage unavailable/);
 
