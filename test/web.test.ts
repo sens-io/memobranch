@@ -140,6 +140,40 @@ test('CLI demo isolates the caller vault and removes the temporary vault on shut
   assert.equal((await vault.listRecords({ collection:'evidence' })).total, 0);
 });
 
+test('CLI demo handles a forwarded second interrupt during cleanup', { skip: process.platform === 'win32', timeout: 30000 }, async t => {
+  const scratch = join(process.cwd(), '.scratch');
+  await mkdir(scratch, { recursive: true });
+  const temp = await mkdtemp(join(scratch, 'demo-interrupt-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  // A terminal and npx can both deliver SIGINT. Send the second interrupt at
+  // the start of the real removal to exercise the shutdown window reliably.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { basename } from 'node:path';
+    const remove = fs.rm;
+    fs.rm = async (path, options) => {
+      if (basename(path).startsWith('memobranch-demo-') && options?.recursive) {
+        process.kill(process.pid, 'SIGINT');
+        await new Promise(done => setTimeout(done, 50));
+        process.stderr.write('forwarded');
+      }
+      return remove(path, options);
+    };
+    syncBuiltinESMExports();
+    process.argv = [process.execPath, 'cli.js', 'demo'];
+    await import('./dist/cli.js');
+  `], { env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp } });
+  const exited = once(child, 'close');
+  t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+  let diagnostic = '';
+  child.stderr.on('data', chunk => { diagnostic += chunk; });
+  child.stdout.once('data', () => child.kill('SIGINT'));
+  assert.deepEqual(await exited, [0, null]);
+  assert.match(diagnostic, /forwarded/);
+  assert.equal((await readdir(temp)).filter(name => name.startsWith('memobranch-demo-')).length, 0);
+});
+
 test('web: content uses core character limits within the HTTP byte budget', async t => {
   const { vault, start } = await fixture(t);
   const handle = await start();

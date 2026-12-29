@@ -47,7 +47,9 @@ async function main(): Promise<void> {
     if (parsed.positionals.length || [...parsed.flags.keys()].some(key => key !== 'port')) throw new Error('Demo accepts only --port');
     let stop!: () => void;
     const stopped = new Promise<void>(done => { stop = done; });
-    process.once('SIGTERM', stop); process.once('SIGINT', stop);
+    // npx can forward an interrupt the terminal has already delivered. Keep
+    // handling it until the temporary vault has been removed.
+    process.on('SIGTERM', stop); process.on('SIGINT', stop);
     try {
       const handle = await startDemo(numberFlag(parsed, 'port', 0));
       try {
