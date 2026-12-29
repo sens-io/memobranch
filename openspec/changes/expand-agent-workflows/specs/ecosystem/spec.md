@@ -22,6 +22,11 @@ The container SHALL run maintenance without published ports, load a mounted key 
 - **WHEN** the service starts twice on the same empty volume with a valid key
 - **THEN** initialize once and report healthy without replacing the configuration
 
+#### Scenario: Stop during the first maintenance cycle
+- **WHEN** the container receives a termination signal after acquiring its lease but before reporting readiness
+- **THEN** cancel its own pending work, wait for protected writes and release its lease and queue entries before exiting
+- **AND** allow another process to start on the same volume without disturbing other live writers
+
 #### Scenario: Unrelated files
 - **WHEN** a nonempty directory lacks vault configuration
 - **THEN** refuse automatic initialization

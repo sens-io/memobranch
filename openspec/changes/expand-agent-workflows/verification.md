@@ -25,6 +25,7 @@ Local development range from 7827762a (exclusive) to 22ac7429 on kevin/knowledge
 - Chrome 159 on macOS opened all 12 console views at 1440 and 390 CSS pixels with synthetic data. Candidate approval, offline Wiki queries, evidence capture, Git history and logout passed on desktop. The [overview screenshot](../../../docs/images/web-overview.jpg) shows the temporary demo before approval.
 - Git 2.56 reproduced the previous CI failure while initializing a shared cache. At 2545682d, 30 shared Git and transport tests passed on Git 2.56. The whitespace and object format tests also passed on Apple Git 2.39.3.
 - A local 1.1.0 tarball passed installed-package verification with the demo and usage checks. In disposable directories the four setup targets completed preview, apply, a direct MCP `memory_version` call and removal. Codex CLI recognized the enabled stdio entry. Claude Code recognized the project entry and requested approval. No real client chat, Cursor desktop or OpenClaw Gateway was exercised.
+- Restarting Compose and immediately recreating the container at 3ea2fb2a interrupted the first cycle before the CLI handled termination. The next process reused PID 7 and refused the abandoned lease. The regression test now holds a writer lock, stops the waiting service and checks that only the service's own records disappear. With the fix, the original sequence and three more rapid recreations on Docker Desktop returned HTTP 200 with an unchanged configuration digest. The stopped volume had no service lease, locks or queued writers.
 
 ## Measurement limits
 

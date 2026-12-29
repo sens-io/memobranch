@@ -6,4 +6,4 @@ Before starting, set MEMOBRANCH_KEY_FILE in the host shell to an absolute path o
 
 Build and start the memobranch service from compose.yaml. Use a one-off Compose run of that service with doctor or maintenance as the command to inspect the same volume. The entrypoint loads the key for each run. Avoid running two background maintenance processes on one volume. Removing the volume destroys persisted data. Network-dependent features remain unavailable by design.
 
-Validation status: Compose configuration parsing and host entrypoint tests are distinct from building and running the image. Check your local Docker daemon and secret mount permissions before relying on this configuration.
+Use a normal Compose stop or restart so the service can finish protected writes and release its locks even during startup. A forced kill can leave a stale lease if the next container reuses the same process ID. If the service reports an existing owner, stop all writers and verify ownership before attempting recovery. See the [local verification record](../openspec/changes/expand-agent-workflows/verification.md) for restart coverage.

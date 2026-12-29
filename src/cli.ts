@@ -727,13 +727,25 @@ async function remoteCommand(vault: MemoryVault, args: ParsedArgs): Promise<void
 async function serve(vault: MemoryVault, args: ParsedArgs): Promise<void> {
   const service = new MaintenanceService(vault, flagBoolean(args, 'suggestions')
     ? notice => print({ status: 'suggestions', ...notice }) : undefined);
-  const handle = await service.start({ host: flagString(args, 'host') ?? '127.0.0.1', port: numberFlag(args, 'port', 0) });
-  print({ status: 'serving', host: handle.host, port: handle.port });
-  await new Promise<void>((resolveStop) => {
-    const stop = () => { void handle.stop().finally(resolveStop); };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
-  });
+  // The first maintenance cycle owns the lease before the server is ready.
+  // Keep handling signals until stop() has drained that cycle and released it.
+  let stop!: () => void;
+  const interrupted = new Promise<void>(resolve => { stop = () => resolve(); });
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  try {
+    const handle = await Promise.race([
+      service.start({ host: flagString(args, 'host') ?? '127.0.0.1', port: numberFlag(args, 'port', 0) }),
+      interrupted,
+    ]);
+    if (handle) {
+      print({ status: 'serving', host: handle.host, port: handle.port });
+      await interrupted;
+    }
+  } finally {
+    try { await service.stop(); }
+    finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
+  }
 }
 
 function parseArgs(args: string[]): ParsedArgs {
