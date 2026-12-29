@@ -267,7 +267,7 @@ test('experience: revoked review permission stops before the next evaluator call
   assert.equal(calls, 1); assert.equal(await vault.git.run(['rev-parse', 'HEAD']), head);
 });
 
-test('experience: a late evaluator inherits cancellation and cannot start a new vault write', async t => {
+test('experience: a late evaluator inherits cancellation and cannot start a new vault write', { timeout: 30_000 }, async t => {
   const { vault, plan } = await fixture(t); const head = await vault.git.run(['rev-parse', 'HEAD']);
   const deadline = experienceDeadline(t);
   let release!: () => void, signal: AbortSignal | undefined;

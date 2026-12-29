@@ -8,8 +8,12 @@ export function experienceDeadline(t: TestContext) {
   const schedule = globalThis.setTimeout;
   let expire: (() => void) | undefined;
   const timer = t.mock.method(globalThis, 'setTimeout', ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
-    if (ms === timeoutMs) expire = () => callback(...args);
-    return schedule(callback, ms, ...args);
+    const handle = schedule(callback, ms, ...args);
+    if (ms === timeoutMs) {
+      clearTimeout(handle);
+      expire = () => callback(...args);
+    }
+    return handle;
   }) as typeof setTimeout);
   return { timeoutMs, fire() {
     timer.mock.restore();

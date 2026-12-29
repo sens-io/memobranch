@@ -137,17 +137,19 @@ test('Web experience: failed cases and forged reports never export or disclose e
   assert.equal((await call(handle, 'experience-export', { validationId: forged.evidenceId, confirm: true })).body.error?.code, 'VALIDATION_FAILED');
 });
 
-test('Web experience: timeout and shutdown abort only their own callback and cannot save a late report', async t => {
+test('Web experience: timeout and shutdown abort only their own callback and cannot save a late report', { timeout: 30_000 }, async t => {
   const { start, plan } = await fixture(t), release = deferred(), deadline = experienceDeadline(t);
   const signals: AbortSignal[] = [];
+  const completions: ReturnType<ExperienceRunner>[] = [];
   const entered = deferred(), secondEntered = deferred();
-  const waiting: ExperienceRunner = async input => {
+  const waiting: ExperienceRunner = input => {
     signals.push(input.signal);
     if (signals.length === 1) deadline.fire();
     else if (signals.length === 2) entered.resolve();
     else secondEntered.resolve();
-    await release.promise;
-    return runner({ ...input, signal: new AbortController().signal });
+    const completion = release.promise.then(() => runner({ ...input, signal: new AbortController().signal }));
+    completions.push(completion);
+    return completion;
   };
   t.after(() => release.resolve());
   const handle = await start({ experienceRunner: waiting });
@@ -164,6 +166,8 @@ test('Web experience: timeout and shutdown abort only their own callback and can
   await handle.stop(); await pending;
   assert.equal(signals[1]?.aborted, true);
   release.resolve();
+  assert.equal(completions.length, 3);
+  await Promise.all(completions);
   const inspector = await start(); assert.equal((await call(inspector, 'experience-records', { kind: 'validation' })).body.result.total, 0);
 });
 
