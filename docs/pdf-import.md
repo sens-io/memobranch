@@ -1,6 +1,6 @@
 # Local PDF evidence imports
 
-Development-source capability, not in the published npm 1.1.0. Uses an explicitly selected local PDF, not arbitrary uploads, remote URL fetching or server-side filesystem tools. Build the source first with `npm run build` so the compiled parser worker is available.
+Uses an explicitly selected local PDF, not arbitrary uploads, remote URL fetching or server-side filesystem tools. Source checkouts need `npm run build` to compile the parser worker.
 
 ## Preview, inspect, import
 
@@ -40,4 +40,4 @@ The worker processes pages sequentially, disables evaluation, XFA, font/image re
 
 Unreadable/password-encrypted PDFs and documents with no extractable text are rejected. A mixed document can preserve empty pages with warnings, but image-only/scanned pages are not read. Reading order, layout, tables, images, signatures, forms and factual accuracy are not verified or reconstructed. PDF text outside the visual page may not be returned by the parser. Successful extraction means available text was captured, not that the full visual document was understood. The original is retained for review.
 
-No HTTP upload, MCP/Harness local-path tool, recursive PDF discovery, remote PDF import, unattended scraping or automatic approval is added. This source increment is not a published npm release or deployment approval.
+No HTTP upload, MCP/Harness local-path tool, recursive PDF discovery, remote PDF import, unattended scraping or automatic approval is added.

@@ -100,43 +100,19 @@ flowchart LR
 
 ## 🚀 Quick Start
 
-> **Development branch preview:** [Easier setup, approved-context recall, Wiki before/after review and correction](docs/memory-adoption.md), plus [37 reproducible evaluation cases](evaluation/README.md), are available from the current source branch. These additions have not been published to npm yet. Existing npm installation instructions below still refer to the released package.
+### Try a temporary vault
 
-> **Next source increment:** [Token-budgeted whole-record context, preview-first directory imports and authorized source-version timelines](docs/knowledge-workflows.md). Imports save evidence only; time filters refer to when a source was recorded, not when a fact became valid. See the [roadmap](docs/remaining-roadmap.md) for sharing, separate knowledge integration and optional OCR status. These additions are not yet published to npm.
+With Node.js 20+ and Git on your PATH, run the 1.1.0 demo. The first run downloads the package from npm.
 
-> **Public document import:** [Explicit public HTTPS preview/apply](docs/public-web-import.md) adds address/redirect checks, byte/time limits, source-change refusal and retryable evidence capture. It does not crawl websites, execute HTML or approve Wiki changes. Available from development source only.
+```bash
+npx --yes memobranch@1.1.0 demo
+```
 
-> **Durable Wiki jobs:** [Submit evidence IDs and explicitly compile from the Web console or a separate local worker](docs/wiki-jobs.md), with encrypted proposals, progress, cancellation and explicit crash retry. Review/apply stays separate and Web approval binds the displayed proof. Development source only; requires the existing vault master key, including public-input jobs.
+Open the local URL printed in your terminal and enter the token from the same session. In **审核队列** (Review queue), approve the Atlas recovery drill. In **LLM Wiki**, ask “How long are Atlas backups kept?” The demo quotes the original source without a model key. Use sample data only. Ctrl+C shuts down the console and removes its temporary vault.
 
-> **Effective-time views (development source):** [Explicitly reviewed memory intervals and dated retained-record queries](docs/effective-time.md) distinguish fact time from record time. Current context excludes not-yet-effective/ended memories; dated reads preserve current permissions and withdrawal. Not historical Wiki reconstruction or a published npm feature.
+![MemoBranch demo overview with memory counts and operation statistics](docs/images/web-overview.jpg)
 
-> **Web time management (development source):** [Inspect interval warnings, review UTC endpoints and query retained records by date](docs/web-effective-time.md) in the console. Saves require the displayed revision and explicit confirmation; unknown time is not inferred. Not yet published to npm.
-
-> **Local PDF imports (development source):** [Preview and import text-layer PDFs with exact original bytes and page provenance](docs/pdf-import.md). Bounded, cancellable parsing; evidence only, not OCR, visual reconstruction or automatic knowledge approval. Not yet published to npm.
-
-> **Optional selected PDF pages (development source):** [Local rendering/OCR, immutable original/page preservation and authorized local reads](docs/local-pdf-processing.md). Import/save/read passed [local verification](docs/git-executable-lookup-verification-2026-11-02.md), including the complete macOS Node 20 checks. Recognized text still requires review. Windows platform verification is skipped by request. Not yet published to npm.
-
-> **Committed Wiki views (development source):** [Read selected pages and their dependencies at a full local commit](docs/wiki-revision-views.md), while enforcing current access, withdrawal and key availability. Local read-only views, not cross-account sharing or historical truth. Not yet published to npm.
-
-> **Manual Wiki merge review (development source):** [Combine a retained revision with the current page through a signed, explicit review](docs/manual-wiki-merge.md). Keeps sources, conditions, conflicts and stricter access limits; no model call, automatic approval or Git branch merge. Not yet published to npm.
-
-> **Web merge workbench (development source):** [Compare history, edit a draft and approve separately in the local console](docs/web-manual-merge.md). Draft edits invalidate old approvals; uncertain saves can explicitly retry the original signed plan. Not yet published to npm.
-
-> **Agent revision/merge tools (development source):** [Use the same bounded reader and manual merge preparation through MCP or DeepSeek Harness](docs/agent-manual-merge.md). Host-owned authority, explicit confidential selection and separate signed-plan approval remain required. No automatic merge; not yet published to npm.
-
-> **Recorded-time Wiki views (development source):** [Select a retained local version by explicit date](docs/dated-wiki-views.md), using first-parent Git committer time and current access checks. Returns the actual hash and complete content; not as-known-at truth or a historical model answer. Not yet published to npm.
-
-> **Web date selection (development source):** [Choose a timestamp in the merge workbench, inspect its resolved commit, then review separately](docs/web-dated-wiki-views.md). Preparation stays pinned to that hash; switching mode/date cancels old reads and invalidates approval without silently discarding your draft. Not yet published to npm.
-
-> **Explicit knowledge availability (development source):** [Record selected committed knowledge as immutable observations, then reconstruct only observed content at a time](docs/knowledge-availability.md). Missing or conflicting history stays unknown; current authority and source keys still apply. Library, CLI, agent and Web adapters passed local verification. Not yet published to npm.
-
-> **Pinned shared Wiki (development source):** [Read an explicitly configured local/Git source at a fixed commit](docs/pinned-shared-wiki.md), under current reader grants and source/key/lifecycle checks. Library, CLI, MCP/Harness and Web passed local verification. No cloud accounts, import/merge or offline plaintext revocation. Not yet published to npm.
-
-> **Explicit Wiki copies and human integration (development source):** [Separate copy and Wiki approval](docs/shared-wiki-import.md) preserve compiled provenance, local evidence and inherited restrictions. Library, CLI/MCP/Harness/Web adapters and combined runtime checks passed [local verification and independent review](docs/git-executable-lookup-verification-2026-11-02.md). Not yet published to npm.
-
-> **Cloud and remote Git sharing (development source):** [Run a self-hosted read service or refresh a private Git cache before reading a fixed version](docs/cloud-sharing.md). Admin commands generate private account templates, check existing grants and start the foreground service. Current access and lifecycle checks remain required. [Local verification and independent review](docs/cloud-host-verification-2026-10-26.md) passed. Not yet published to npm.
-
-> **Validated experience (development source):** [Record immutable execution traces, test a proposed procedure on held-out tasks, then explicitly export skill files](docs/validated-experience.md). Library, CLI, MCP/Harness and local Web management; trusted host code evaluates actual behavior, not prefilled passing results. The default Web host has no evaluator. Selected passing checks are not proof of general effectiveness; no automatic installation or execution. Not yet published to npm.
+[Demo walkthrough](docs/demo.md) · [Release notes](CHANGELOG.md) · [Connect an agent](docs/integrations.md)
 
 ### Requirements
 
@@ -170,17 +146,18 @@ npm link
 # 1. Initialize a vault
 amem init ~/my-agent-memory --name personal-agent --json
 
-# 2. Capture raw evidence
-amem capture "Please remember: respond concisely in Chinese by default" \
+# 2. Capture the source and keep its vault-relative path
+evidence=$(amem capture "Please remember: respond concisely in Chinese by default" \
   --root ~/my-agent-memory \
   --scope user \
   --sensitivity internal \
-  --json
+  --json | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).evidencePath')
 
 # 3. Create a candidate for review
 amem propose "The user prefers concise replies in Chinese." \
   --root ~/my-agent-memory \
   --key "Reply language and style" \
+  --evidence "${evidence:?Capture the evidence first}" \
   --kind preference \
   --scope user \
   --confidence 0.95 \
@@ -200,6 +177,21 @@ Check vault health:
 ```bash
 amem doctor --root ~/my-agent-memory --json
 ```
+
+### Find a workflow
+
+| Goal | Guides |
+| --- | --- |
+| Connect an agent | [Client setup and optional hooks](docs/integrations.md) · [Review and correction](docs/memory-adoption.md) · [Python adapter (source)](https://github.com/sens-io/memobranch/tree/main/python) |
+| Tune recall | [Context budgets and source history](docs/knowledge-workflows.md) · [Feedback and ranking](docs/adaptive-recall.md) · [Replay a recall decision](docs/recall-debug.md) |
+| Import sources | [Directory and Git sync](docs/source-sync.md) · [Public web](docs/public-web-import.md) · [PDF](docs/pdf-import.md) · [Optional OCR](docs/local-pdf-processing.md) · [Obsidian and chat migration](docs/note-exchange.md) |
+| Maintain knowledge | [Compilation jobs](docs/wiki-jobs.md) · [Memory branches](docs/memory-branches.md) · [Graph and impact](docs/knowledge-graph.md) · [Experience and skills](docs/validated-experience.md) |
+| Inspect history | [Effective time](docs/effective-time.md) · [Web intervals](docs/web-effective-time.md) · [Observed availability](docs/knowledge-availability.md) · [Commit snapshots](docs/wiki-revision-views.md) · [Date selection](docs/dated-wiki-views.md) |
+| Review changes | [Manual merge](docs/manual-wiki-merge.md) · [Web comparison](docs/web-manual-merge.md) · [Web date selection](docs/web-dated-wiki-views.md) · [Agent tools](docs/agent-manual-merge.md) |
+| Share knowledge | [Fixed versions](docs/pinned-shared-wiki.md) · [Self-hosting and remote Git](docs/cloud-sharing.md) · [Copies and human integration](docs/shared-wiki-import.md) |
+| Operate and evaluate | [Docker Compose](docs/compose.md) · [37 synthetic cases](evaluation/README.md) · [Verification limits](openspec/changes/expand-agent-workflows/verification.md) |
+
+Get the Python adapter, Compose files and evaluation scripts from the source repository. Automatic capture is off by default. Imported evidence still requires review before promotion.
 
 ## 🏗️ How It Works
 
@@ -422,7 +414,7 @@ Git commands run for at most 30 seconds by default, configurable through `AMEM_G
 
 ## 🖥 Web Management
 
-**Try the development build.** The [offline demo](docs/demo.md) opens a temporary Atlas workspace. Review a candidate, inspect the backup policy and try a Wiki query without configuring a provider. Full-access administrators can also see recorded operation counts in Overview.
+**Try it offline.** The [offline demo](docs/demo.md) opens a temporary Atlas workspace. Review a candidate, inspect the backup policy and try a Wiki query without configuring a provider. Full-access administrators can also see recorded operation counts in Overview.
 
 The local management console offers a dashboard, authorized memory/evidence browsing, capture and candidate review, Wiki workflows, configuration, health checks and Git history.
 
@@ -440,7 +432,7 @@ Maintainers: [one-command npm release and recovery guide](docs/releasing.md).
 
 - **Memory:** filter and paginate records, inspect provenance, capture evidence, propose, approve/reject and revoke memories.
 - **LLM Wiki:** browse pages, prepare ingestion plans, run read-only queries, explicitly prepare answer-filing plans, run structural/semantic lint and separately approve plans. Edit purpose/rules with revision checks.
-- **Compilation jobs (development source, not published npm):** enqueue existing evidence, explicitly execute once, monitor persisted stages, cancel/retry/remove and compare/approve the exact displayed plan. Leaving the page stops polling, not compilation; normal server shutdown cancels its owned attempt.
+- **Compilation jobs:** enqueue existing evidence, explicitly execute once, monitor persisted stages, cancel/retry/remove and compare/approve the exact displayed plan. Leaving the page stops polling, not compilation; normal server shutdown cancels its owned attempt.
 - **Configuration:** edit non-secret operational settings with administrator authorization and stale-write protection. Identity, tenant, credentials, encryption policy and remote URLs stay outside the browser.
 - **Operations:** inspect health and history, rebuild the lexical index, recover transactions and explicitly synchronize an already-configured Git remote. Web mode does not start the background maintenance scheduler.
 

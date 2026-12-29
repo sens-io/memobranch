@@ -1,6 +1,6 @@
 # Browse dated Wiki revisions in the Web workbench
 
-Development-source capability, not yet published to npm. Open the existing local console and choose **知识合并** (Merge review). No new route, credential, configuration or browser storage is needed.
+Open the existing local console and choose **知识合并** (Merge review). No new route, credential, configuration or browser storage is needed.
 
 1. Choose an authorized compiled page. **按完整提交编号** remains the default and accepts the previous full local hash. Choose **按 Git 记录时间** to enter an ISO timestamp such as `2026-01-15T12:00:00+08:00` or `2026-01-15T04:00:00Z`. An explicit timezone and at most three fractional-second digits are required. The existing server validates the exact date; the browser does not guess local midnight, normalize an invalid day or silently substitute another version. Only the active selector is submitted.
 2. Read the complete historical/current comparison. Date mode shows the normalized requested UTC time, selected committer timestamp, actual full historical hash and first-parent traversal count. Read the warning and expandable server restrictions. Selection uses mutable Git committer clocks along the current HEAD first-parent chain, not fact validity or what an agent knew. The same date may select differently after history changes; copy the actual hash if repeatability matters. Missing, oversized, expired, withdrawn, erased or unauthorized content is refused, not replaced with today's text.

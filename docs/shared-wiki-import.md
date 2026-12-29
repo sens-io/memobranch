@@ -1,10 +1,10 @@
-# Explicit compiled Wiki imports (development source)
+# Explicit compiled Wiki imports
 
 Library, CLI, MCP, Harness and Web copy/integration operations passed
 [local acceptance and independent review](git-executable-lookup-verification-2026-11-02.md).
 Installed consumers and actual browser checks retain their recorded scopes;
 the previously failed complete macOS Node 20 collections now pass after the Git
-lookup repair. This development source has not been published to npm.
+lookup repair.
 
 Reuse the [host-owned pinned sharing configuration](pinned-shared-wiki.md). Do not
 give requests source paths, keys, identities or grants. Configuring real access
@@ -110,7 +110,7 @@ new plan kind and integration-tagged completion record; stop older processes
 before enabling this operation. The library signal cancels owned work,
 including actual destination waits. Adapter and whole-batch acceptance remain pending.
 
-## CLI and Agent tools (development source)
+## CLI and Agent tools
 
 The host supplies `AMEM_SHARED_WIKI_CONFIG` using the existing local/cloud/Git
 sharing configuration. Requests never select that file, a source root, a network
@@ -166,7 +166,7 @@ registered tool. Integration of an already retained artifact works without remot
 sharing configuration. Transport/lifecycle cancellation belongs to the host; JSON
 `signal`, roots, principals and extra apply/authority fields are refused.
 
-## Management UI (development source)
+## Management UI
 
 Open “知识导入” after connecting to the local management UI. Shared browsing stays
 read-only. First preview the configured source/pin and complete copy material;

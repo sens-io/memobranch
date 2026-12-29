@@ -20,12 +20,15 @@ try {
     : ['pack', '--json', '--pack-destination', temporary], { cwd: root, maxBuffer: 4 * 1024 * 1024 });
   const [{ filename, files }] = JSON.parse(packed.stdout);
   for (const expected of [
-    'README.md', 'README_CN.md',
+    'README.md', 'README_CN.md', 'CHANGELOG.md',
     'assets/logo.png', 'docs/design/llm-wiki-core.md', 'docs/releasing.md',
     'openspec/changes/align-karpathy-llm-wiki/verification.md',
     'openspec/specs/maintenance-service/spec.md',
     'dist/index.js', 'dist/index.d.ts', 'dist/cli.js', 'dist/mcp.js',
     'dist/web.js', 'dist/web.d.ts', 'dist/web-ui.js', 'dist/settings.js',
+    'dist/demo.js', 'dist/turn-hook.js', 'dist/adaptive-recall.js', 'dist/memory-branch.js',
+    'dist/recall-debug.js', 'dist/wiki-graph.js', 'dist/source-sync.js', 'dist/note-exchange.js',
+    'docs/demo.md', 'docs/images/web-overview.jpg',
     'dist/deepseek-harness.js', 'dist/deepseek-harness.d.ts', 'cordis.patch.yml',
     'dist/wiki.js', 'dist/wiki.d.ts', 'dist/wiki-types.js', 'dist/wiki-types.d.ts',
     'dist/wiki-schema.js', 'dist/wiki-schema.d.ts',
@@ -84,7 +87,7 @@ try {
     import { Context } from '@deepseek-ai/cordis';
     import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
     import { ToolRuntime } from '@deepseek-ai/dsh-tools';
-    import { MemoryVault, startWebServer } from 'memobranch';
+    import { MemoryVault, startDemo, startWebServer } from 'memobranch';
     import * as plugin from 'memobranch/deepseek-harness';
     const vaultRoot = join(process.cwd(), 'vault');
     const admin = new MemoryVault(vaultRoot);
@@ -104,6 +107,16 @@ try {
       assert.deepEqual(Buffer.from(await logo.arrayBuffer()), await readFile('node_modules/memobranch/assets/logo.png'));
       console.log('Installed package: authenticated Web console and bundled assets passed.');
     } finally { await web.stop(); }
+    const demo = await startDemo();
+    try {
+      const response = await fetch(demo.url + '/api/usage', { method: 'POST',
+        headers: { Origin: demo.url, Authorization: 'Bearer ' + demo.token, 'Content-Type': 'application/json' }, body: '{}' });
+      assert.equal(response.status, 200);
+      const { rows } = (await response.json()).result;
+      assert.equal(rows.find(row => row.operation === 'capture').success, 1);
+      assert.equal(rows.find(row => row.operation === 'approve').success, 1);
+      console.log('Installed package: offline demo and authenticated usage dashboard passed.');
+    } finally { await demo.stop(); }
     const metadata = JSON.parse(await readFile('node_modules/memobranch/package.json', 'utf8'));
     assert.equal(plugin.VERSION, metadata.version);
     const patch = await readFile(join('node_modules/memobranch', metadata.dsh.bundle.patch), 'utf8');

@@ -1,6 +1,6 @@
 # Experience checks and explicit skill export
 
-Development feature: library, CLI, explicit MCP/Harness tools and local Web management.
+Available through the library, CLI, explicit MCP/Harness tools and local Web console.
 Not a claim about real-world agent effectiveness. Core management does not call a
 model or external service; any trusted evaluator's effects are the host's responsibility.
 

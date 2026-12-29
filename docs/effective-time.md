@@ -1,6 +1,6 @@
 # Explicit fact-effective time
 
-Development-source increment, not included in the published npm 1.1.0. This annotates **ordinary approved memories**, not arbitrary Wiki pages or raw evidence, and returns retained records rather than a model-generated historical answer.
+This annotates **ordinary approved memories**, not arbitrary Wiki pages or raw evidence, and returns retained records rather than a model-generated historical answer.
 
 ## Record time is not fact time
 

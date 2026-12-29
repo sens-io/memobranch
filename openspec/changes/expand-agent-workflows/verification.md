@@ -17,8 +17,15 @@ Local development range from 7827762a (exclusive) to 22ac7429 on kevin/knowledge
 - Node 20.20.2 with Git default master passed 1,104 tests. Neither full suite skipped tests.
 - Full runs started before the final isolation and clearance changes. Both Node versions separately passed the two affected Web and CLI tests at the final code state. Build, test type checking and the Python integration test also passed.
 - Node 22.17.0 installed and exercised the local package with 549 packed entries. The pack dry run and strict validation of 34 OpenSpec items passed.
-- Independent reviewers rechecked demo isolation, dashboard access and cost and refusal reporting. The dashboard reports unreadable statistics. Existing counter writers may replace a malformed statistics file before the dashboard reads it.
+- Independent reviewers rechecked demo isolation, dashboard access and cost and refusal reporting. The original review identified a risk of replacing damaged statistics. The follow-up below records the fix.
+
+## Pre-release follow-up
+
+- Commits 767ac52c and a882baa3 preserve malformed statistics, including invalid UTF-8, across concurrent counter updates and successful evidence capture. Tests verified audit continuity and resumption after restoring valid statistics.
+- Chrome 159 on macOS opened all 12 console views at 1440 and 390 CSS pixels with synthetic data. Candidate approval, offline Wiki queries, evidence capture, Git history and logout passed on desktop. The [overview screenshot](../../../docs/images/web-overview.jpg) shows the temporary demo before approval.
+- Git 2.56 reproduced the previous CI failure while initializing a shared cache. At 2545682d, 30 shared Git and transport tests passed on Git 2.56. The whitespace and object format tests also passed on Apple Git 2.39.3.
+- A local 1.1.0 tarball passed installed-package verification with the demo and usage checks. In disposable directories the four setup targets completed preview, apply, a direct MCP `memory_version` call and removal. Codex CLI recognized the enabled stdio entry. Claude Code recognized the project entry and requested approval. No real client chat, Cursor desktop or OpenClaw Gateway was exercised.
 
 ## Measurement limits
 
-At 22ac7429 the deterministic synthetic evaluation passed 12 of 37 cases without retrieval, 32 with lexical retrieval and 37 with Wiki retrieval. It issued zero provider requests. These numbers describe fixture behavior only. No real model quality, token usage or billing was measured. Native client conversations, browser rendering, Windows and hosted CI were outside these checks.
+At 22ac7429 the deterministic synthetic evaluation passed 12 of 37 cases without retrieval, 32 with lexical retrieval and 37 with Wiki retrieval. It issued zero provider requests. These numbers describe fixture behavior only. No real model quality, token usage or billing was measured. Native client conversations, Windows and hosted CI were outside these local checks.

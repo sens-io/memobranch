@@ -1,6 +1,6 @@
 # Windows helper for selected local PDF processing
 
-Development source only, not published. **Actual Windows execution and ACL
+**Actual Windows execution and ACL
 verification are skipped by the user's request on 2026-10-29.** Compilation,
 portable coordination tests and source review do not establish Windows runtime
 acceptance. The ordinary text-layer PDF workflow does not use this helper.

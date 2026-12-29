@@ -1,6 +1,6 @@
 # Selected local PDF pages and OCR
 
-Development source only; not published to npm. Import/save/read passed
+Import/save/read passed
 [local verification and independent review](git-executable-lookup-verification-2026-11-02.md),
 including the original complete macOS Node 20 collections. The
 [Windows ownership correction](pdf-windows-host-verification-2026-10-29.md)

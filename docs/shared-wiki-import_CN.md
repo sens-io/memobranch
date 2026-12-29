@@ -1,9 +1,9 @@
-# 明确批准的 Wiki 复制与人工整合（开发源码）
+# 明确批准的 Wiki 复制与人工整合
 
 库、命令行、MCP、DeepSeek Harness 与网页的复制及人工整合已通过
 [本地验收与独立审查](git-executable-lookup-verification-2026-11-02.md)。实际浏览器和同一
 安装包的 Node 20/22 检查保留原有范围；修正 Git 查找方式后，原有 macOS Node 20
-完整集合也已通过。仍为开发源码，尚未发布 npm。
+完整集合也已通过。
 [English](shared-wiki-import.md) · [路线图](remaining-roadmap.md) ·
 [核心验证记录](shared-wiki-integration-core-verification-2026-10-26.md)
 

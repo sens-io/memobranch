@@ -1,6 +1,6 @@
 # Wiki revision and manual merge tools for agents
 
-Development-source capability, not yet published to npm. Build the current branch and use its existing MCP server or DeepSeek Harness plugin. No new configuration, grant, database or vault migration is required. The host still owns the vault path, identity, permissions, keys and cancellation; none can be supplied as tool arguments.
+Use the MemoBranch MCP server or DeepSeek Harness plugin. No new configuration, grant, database or vault migration is required. The host still owns the vault path, identity, permissions, keys and cancellation; none can be supplied as tool arguments.
 
 ## Read, prepare, inspect, approve
 

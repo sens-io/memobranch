@@ -1,6 +1,6 @@
 # Explore MemoBranch locally
 
-The development CLI's `demo` command starts a loopback-only management console. It accepts an optional port and never accepts a vault path. Open the displayed URL and enter the session token locally. Treat the token as private. The library equivalent is `startDemo()`, which returns a URL, a token and a stop method.
+The `memobranch demo` command starts a loopback-only management console. It accepts an optional port and never accepts a vault path. Open the displayed URL and enter the session token locally. Treat the token as private. The library equivalent is `startDemo()`, which returns a URL, a token and a stop method.
 
 1. Check Overview for the Atlas backup policy and pending recovery drill.
 2. Review the pending candidate and decide whether to approve it. Return to Overview to see the updated counts.
