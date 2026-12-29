@@ -1,11 +1,11 @@
-# 云端共享：开发候选版本
+# 云端共享
 
-已确认同时支持自托管服务和 Git 远端共享。当前分支包含**自托管读取服务**、**云端客户端**和 **Git 缓存读取**。
+MemoBranch 支持**自托管读取服务**、**云端客户端**和 **Git 缓存读取**。
 第 2 版客户端配置及现有读取入口已通过 [客户端检查](cloud-client-verification-2026-10-26.md)；
 [Git 库与管理页面检查](git-shared-wiki-verification-2026-10-26.md)也已通过本地验收；
 Git 的 CLI/MCP/Harness 专项检查与服务启动配置命令已通过[组合本地验证](cloud-host-verification-2026-10-26.md)：
 两种 Git 默认分支、最低 Node 20，以及同一安装包在 Node 20/22 下均通过；整批已通过独立复核并完成本地验收。
-这不代表已经发布 npm 或部署，后续路线图批次仍待完成。
+需要由管理员自行部署服务并配置授权。
 完整约束见 [OpenSpec 设计](../openspec/changes/add-cloud-shared-wiki/design.md)，
 已执行的检查见 [服务验证记录](cloud-read-service-verification-2026-10-26.md)。
 
@@ -47,7 +47,7 @@ node --input-type=module -e 'import { randomBytes, createHash } from "node:crypt
 
 ## 本机服务配置命令
 
-以下命令属于开发源码，不代表已经包含在公开 npm 版本中。先构建当前源码。
+以下示例使用本地构建。通过 npm 安装后，可将 `node dist/cli.js` 换成 `memobranch`。
 四条命令都要求管理员（`admin`）权限；只有读写权限的 Agent 不能操作服务配置，命令也不会
 修改当前操作者的权限设置。
 在项目根目录运行以下示例，明确使用当前源码构建的 `dist/cli.js`，避免调用到旧的全局 npm 安装。
@@ -97,8 +97,7 @@ node dist/cli.js cloud serve --accounts /srv/memobranch/private/cloud-accounts.j
 
 ## 库接口启动
 
-在当前源码目录执行 `npm run build` 后，宿主程序可以使用本地构建。以下示例不表示已发布的
-npm 版本包含此功能：
+示例从本地构建导入。安装 npm 依赖的应用可以从 `memobranch` 导入 `startCloudWikiServer`。
 
 ```js
 import { startCloudWikiServer } from './dist/index.js';
@@ -251,5 +250,4 @@ ID、远端和分支；把同一名称改为另一来源会被拒绝。停止全
 服务检查当前来源授权、密钥和撤回状态。已完成的一次读取可能先于同时发生的撤回；已经复制的
 明文无法收回。账号摘要不是加密密钥；读取加密来源还需要单独配置其密钥。
 
-开发循环没有配置真实账号、授权、服务或证书，也没有部署、推送或发布 npm。两种传输方式的整批验收、
-完整入口及安装包验证仍在 [路线图](remaining-roadmap.md) 中待完成。
+部署前请查阅[本地验收范围](cloud-host-verification-2026-10-26.md)。

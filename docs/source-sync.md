@@ -1,0 +1,9 @@
+# Incremental local sources
+
+The import sync action takes one explicit directory. The import watch action repeats it every 30 seconds by default. Put the directory before flags. Both preview by default. Use --confirm only when every supported file, including future additions during watch, is approved for evidence capture. No model extraction or Wiki approval runs. The source and vault must be separate. Choose scope and sensitivity before enabling writes. Both read and write permissions are required for confirmed sync.
+
+Directory mode scans nonhidden UTF-8 Markdown and text, including untracked files. Git mode (--git) selects the working tree root's local HEAD commit and reads plain tracked blobs, ignoring dirty files, symlinks and submodules. No fetch or checkout is requested. Keep the returned sourceCommit with your audit log. Git evidence uses a stable git+file URI so unrelated commits do not duplicate unchanged documents. Paths, URIs and IDs in reports are private.
+
+Each pass scans the snapshot and compares trimmed content, classification and URI to currently readable immutable evidence. Only unseen versions are captured. A restored version is retained. Absent lists previously captured URIs missing now, including renamed files. No evidence is deleted. A partial failure can leave completed commits, so retry after correcting the error. Use the existing preview and apply pair if each manifest needs separate approval.
+
+Limits are 100 documents, 1 MB each, 5 MB total, 5,000 directory entries and the vault's own limits. Git tree listing is bounded to 1 MB. Watch runs serially and stops on error. Set --interval-ms from 1000 to 86400000. The library exports syncSources and watchSources. The final optional watch argument is an AbortSignal. Cancellation rejects with OPERATION_CANCELLED. Stop a watcher before replacing its source directory.

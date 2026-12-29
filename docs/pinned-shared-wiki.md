@@ -1,8 +1,7 @@
-# Pinned local / Git Wiki sharing (development source)
+# Pinned local / Git Wiki sharing
 
 The library, CLI/MCP/Harness and Web adapters passed [local verification](pinned-shared-wiki-verification-2026-10-24.md),
-including both Git defaults, the same installed package on Node 20/22 and actual browser checks. This is not a published npm feature, cloud
-account service, import, merge or offline revocation mechanism.
+including both Git defaults, the same installed package on Node 20/22 and actual browser checks. Pinned reads do not create cloud accounts, import pages, merge knowledge or revoke offline copies.
 
 ```ts
 import { MemoryVault, SharedWikiReader } from 'memobranch';
@@ -88,7 +87,7 @@ Database change: none. Data migration: none. Optional configuration: the explici
 host file and optional source-key variable above; no real configuration is applied
 by development or tests. All executing fixtures use synthetic vaults.
 
-## CLI and agents (development source)
+## CLI and agents
 
 The operator sets `AMEM_SHARED_WIKI_CONFIG` to the absolute host file above. It is
 never accepted as a tool argument. Configure the caller's existing actor, tenant,
@@ -114,7 +113,7 @@ Both tools are read-only; complete escaped results must fit 9 MiB. CLI stop sign
 and per-tool cancellation own only their operation. No import/merge/apply/grant
 confirmation flags exist here; those workflows require separate later capabilities.
 
-## Local Web management (development source)
+## Local Web management
 
 Set the host environment above before starting `memobranch web --root /absolute/caller-vault`.
 An embedding application may pass `startWebServer(root, { sharedWikiConfig: '/absolute/host/file.json' })`;

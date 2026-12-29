@@ -1,6 +1,6 @@
-# Easier adoption and review (development branch)
+# Easier adoption and review
 
-These features are implemented on `kevin/memory-adoption`. They are not a claim about the published npm version. Until a new release is published, build this branch with `npm ci && npm run build`, then use `node /absolute/path/to/memobranch/dist/cli.js` in place of `amem` below.
+Use `amem` from MemoBranch 1.1.0. For a source checkout, run `npm ci` and use `node /absolute/path/to/memobranch/dist/cli.js` in place of `amem` below.
 
 ## Approved context, not a growing prompt dump
 

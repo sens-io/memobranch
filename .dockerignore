@@ -1,0 +1,10 @@
+**
+!package.json
+!package-lock.json
+!tsconfig.json
+!src/
+!src/**
+!assets/
+!assets/logo.png
+!scripts/
+!scripts/container-start.sh

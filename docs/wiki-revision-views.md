@@ -1,6 +1,6 @@
 # Local committed Wiki revision views
 
-Development-source capability, not in published npm 1.1.0. This is an explicit local read of committed knowledge, not a shared-vault service, access token, offline export, backup or automatic historical answer.
+This is an explicit local read of committed knowledge, not a shared-vault service, access token, offline export, backup or automatic historical answer.
 
 ```sh
 memobranch history --root ./vault

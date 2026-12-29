@@ -87,9 +87,9 @@ export async function readGitSharedWiki(callerRoot: string, callerVaultId: strin
           '-c', `core.attributesFile=${join(root, '.amem', 'empty-attributes')}`, '-c', 'core.fsmonitor=false', ...args], { timeoutMs, ...options });
         await createDirectory(git.gitDir); await clearGitLocks(git.gitDir);
         if (!await exists(join(git.gitDir, 'HEAD'))) {
-          // GitStore recognizes init here and omits GIT_WORK_TREE. Initialization
-          // copies only our empty template and does not inspect a source tree.
-          await git.run(['init', '--bare', '--template=' + hooks, '--object-format=' + owner.objectFormat, git.gitDir], { timeoutMs });
+          // Newer Git can run reference-transaction hooks during init, before
+          // local config exists. Only fetch needs the operator's transport setup.
+          await new GitStore(root, true).run(['init', '--bare', '--template=' + hooks, '--object-format=' + owner.objectFormat, git.gitDir], { timeoutMs });
           await run(['config', 'core.bare', 'false']); await run(['config', 'core.worktree', root]);
           await run(['symbolic-ref', 'HEAD', 'refs/heads/main']);
         }

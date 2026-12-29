@@ -14,6 +14,8 @@ export type * from './wiki-types.js';
 export { MemoryVault } from './vault.js';
 export { packContext, utf8ByteCounter } from './context-budget.js';
 export type { ContextBlock, ContextBudgetOptions, ContextBudgetReport, TokenCounter } from './context-budget.js';
+export { migrateAgentFile, obsidianNote } from './note-exchange.js';
+export { syncSources, watchSources } from './source-sync.js';
 export { previewDirectoryImport, applyDirectoryImport, readDirectoryImportPlan } from './directory-import.js';
 export type { DirectoryImportOptions, DirectoryImportPlan, ImportProgress } from './directory-import.js';
 export type { SourceTimelineOptions } from './source-timeline.js';
@@ -23,6 +25,7 @@ export type { WebImportPlan, WebImportOptions, WebImportProgress, WebPreviewOpti
 export { previewPdfImport, applyPdfImport, readPdfImportPlan, serializePdfImportPlan, readPdfOriginal, readPdfPage } from './pdf-import.js';
 export type { PdfImportPlan, PdfTextImportPlan, PdfProcessedImportPlan, PdfImportOptions, PdfPreviewOptions } from './pdf-import.js';
 export type { PdfProcessingSelection, PdfProcessorConfig, PdfPageProcessing } from './pdf-processing-schema.js';
+export { startDemo } from './demo.js';
 export { startWebServer } from './web.js';
 export type { WebHandle, WebOptions } from './web.js';
 export type { CaptureOptions, CaptureResult, ConsolidationResult, MemoryVaultOptions, RecallResult } from './vault.js';
@@ -30,7 +33,7 @@ export type { WikiJobInput, WikiJobRunOptions, WikiJobStatus } from './wiki-jobs
 export type { WikiSnapshot, WikiSnapshotOptions, WikiDatedSnapshotOptions } from './wiki-snapshot.js';
 export type { WikiMergeOptions, WikiMergeOrigin } from './wiki-merge.js';
 export type { WikiIntegrationOptions, WikiIntegrationOrigin } from './wiki-integration.js';
-export type { ExperienceTraceInput, ExperiencePrepareOptions, ExperiencePlan, ExperienceSuite, ExperienceRunner, ExperienceSelection, ExperienceValidation } from './experience.js';
+export type { FailureLessonInput, ExperienceTraceInput, ExperiencePrepareOptions, ExperiencePlan, ExperienceSuite, ExperienceRunner, ExperienceSelection, ExperienceValidation } from './experience.js';
 export type { AvailabilityObserveOptions, AvailabilityAtOptions } from './knowledge-availability.js';
 export { SharedWikiReader } from './shared-wiki.js';
 export type { SharedWikiReaderOptions, SharedWikiSnapshotOptions, SharedWikiView } from './shared-wiki.js';

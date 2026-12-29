@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { applyDirectoryImport, previewDirectoryImport, readDirectoryImportPlan, serializeDirectoryImportPlan } from '../src/directory-import.js';
 import { MemoryVault } from '../src/vault.js';
 import { localAdminPrincipal } from '../src/policy.js';
+import { syncSources, watchSources } from '../src/source-sync.js';
 import { withOperation } from '../src/operation.js';
 
 async function fixture(t: TestContext) {
@@ -22,6 +23,74 @@ async function fixture(t: TestContext) {
   await vault.initialize('imports');
   return { root, source, vault };
 }
+
+test('sync previews, retains evidence on deletion and restoration, and stops polling on cancellation', async t => {
+  const { source, vault, root } = await fixture(t);
+  const preview = await syncSources(vault, source);
+  assert.deepEqual(preview.entries.map(e => e.action), ['added','added']);
+  assert.equal((await vault.listRecords({ collection: 'evidence' })).total, 0);
+  await assert.rejects(syncSources(vault, root, { confirm: true }), /separate/);
+  const file = join(source, 'a.md'), original = await readFile(file);
+  const first = await syncSources(vault, source, { confirm: true });
+  await writeFile(file, 'updated');
+  const second = await syncSources(vault, source, { confirm: true });
+  assert.deepEqual(second.entries.map(e => e.action), ['changed', 'retained']);
+  const head = await vault.git.run(['rev-parse','HEAD']);
+  await rm(file); await rm(join(source, 'b.txt'));
+  assert.equal((await syncSources(vault, source, { confirm: true })).absent.length, 2);
+  await writeFile(file, original);
+  const restored = await syncSources(vault, source, { confirm: true });
+  assert.equal(restored.entries[0]!.evidenceId, first.entries[0]!.evidenceId);
+  assert.equal(await vault.git.run(['rev-parse','HEAD']), head);
+  const controller = new AbortController();
+  let reports = 0;
+  await assert.rejects(withOperation(controller.signal, () => watchSources(vault, source, { confirm: true }, 1000, async () => {
+    if (++reports === 1) await writeFile(file, 'new change');
+    else controller.abort();
+  })), { code: 'OPERATION_CANCELLED' });
+  assert.equal(reports, 2);
+  assert.equal((await vault.listRecords({ collection: 'evidence' })).total, 4);
+  assert.equal((await vault.wikiCatalog()).length, 0);
+});
+
+test('watch stops when the selected symlink changes without capturing either new version', async t => {
+  const { root, source, vault } = await fixture(t);
+  const alias = join(root, 'selected'), other = join(root, 'other');
+  await mkdir(other); await writeFile(join(other, 'a.md'), 'other private document');
+  await symlink(source, alias, 'dir');
+  let reports = 0;
+  await assert.rejects(watchSources(vault, alias, { confirm: true }, 1000, async () => {
+    assert.equal(++reports, 1);
+    await rm(alias); await symlink(other, alias, 'dir');
+    await writeFile(join(source, 'a.md'), 'new version');
+  }), /Source directory changed/);
+  assert.equal((await vault.listRecords({ collection: 'evidence' })).total, 2);
+});
+
+test('watch cancellation interrupts a report that never finishes', { timeout: 5000 }, async t => {
+  const { source, vault } = await fixture(t);
+  const signal = new AbortController();
+  await assert.rejects(watchSources(vault, source, {}, 1000, () => {
+    signal.abort();
+    return new Promise<void>(() => {});
+  }, signal.signal), { code: 'OPERATION_CANCELLED' });
+});
+
+test('Git sync reads committed documents only and reports the selected revision', async t => {
+  const { source, vault } = await fixture(t);
+  const git = (...args: string[]) => promisify(execFile)('git', args, { cwd: source });
+  await git('init');
+  await git('add','a.md');
+  await git('-c','user.name=Fixture','-c','user.email=test@example.org','commit','-m','first');
+  await writeFile(join(source,'a.md'), 'uncommitted');
+  const event = await syncSources(vault, source, { git: true, confirm: true });
+  assert.equal(event.sourceCommit, (await git('rev-parse','HEAD')).stdout.trim());
+  assert.equal(event.entries.length, 1);
+  const doc = await vault.get(event.entries[0]!.evidenceId!);
+  assert.match(doc.body, /Atlas/); assert.doesNotMatch(doc.body, /uncommitted/);
+  const retry = await promisify(execFile)(process.execPath, [join(process.cwd(),'dist/cli.js'), 'import','sync',source,'--git','--root',vault.root]);
+  assert.equal(JSON.parse(retry.stdout).entries[0].action, 'retained');
+});
 
 test('import: preview has hashes but no bodies; apply preserves files and stores evidence only; retry is idempotent', async t => {
   const { source, vault } = await fixture(t);

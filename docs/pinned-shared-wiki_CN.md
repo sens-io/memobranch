@@ -1,8 +1,8 @@
-# 本机／Git 固定版本 Wiki 共享（开发源码）
+# 本机／Git 固定版本 Wiki 共享
 
 库、命令行、MCP、Harness 与网页入口已通过[本地验收](pinned-shared-wiki-verification-2026-10-24.md)，
 包括两种 Git 默认分支、同包 Node 20/22 安装及实际浏览器检查。
-尚未发布 npm，不新增云端账号，不导入、合并或批准知识，也不能追回离线明文。
+固定版本读取不新增云端账号，不导入、合并或批准知识，也不能追回离线明文。
 
 ```ts
 import { MemoryVault, SharedWikiReader } from 'memobranch';
@@ -77,7 +77,7 @@ const view = await shared.snapshot({
 数据库变更：无。数据迁移：无。可选配置：上述明确共享文件及来源密钥变量；
 开发和测试不会配置真实共享，执行测试仅使用合成资料库。
 
-## 命令行与 Agent（开发源码）
+## 命令行与 Agent
 
 启动者把 `AMEM_SHARED_WIKI_CONFIG` 设置为上述文件的绝对路径；请求不能提供
 这个路径。调用者身份、所属资料库、读权限、作用域和敏感等级仍使用原有宿主环境
@@ -101,7 +101,7 @@ MCP 在执行时仍检查读权限。请求不能选择提交、来源路径、�
 本次操作；这里没有导入、合并、应用或增加授权的确认选项，这些属于之后单独实现
 和审核的功能。
 
-## 本机网页管理（开发源码）
+## 本机网页管理
 
 启动者先设置上述宿主环境，再启动 `memobranch web --root /absolute/caller-vault`。
 嵌入应用也可传入 `startWebServer(root, { sharedWikiConfig: '/absolute/host/file.json' })`；

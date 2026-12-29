@@ -1,6 +1,6 @@
 # Web effective-time management
 
-Development-source feature, not in the published npm 1.1.0. Uses the existing authenticated console and [ordinary-memory effective-time contract](effective-time.md); no new credentials, model calls, database or configuration schema.
+Uses the existing authenticated console and [ordinary-memory effective-time contract](effective-time.md); no new credentials, model calls, database or configuration schema.
 
 ## Read and annotate
 

@@ -1,6 +1,6 @@
 # Public HTTPS source imports
 
-Development-source feature, not yet published to npm. This imports explicitly selected public documents as **evidence**, not automatically approved Wiki pages.
+This imports explicitly selected public documents as **evidence**, not automatically approved Wiki pages.
 
 ## Preview, inspect, apply
 

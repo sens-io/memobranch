@@ -1,6 +1,6 @@
 # Wiki views selected by recorded Git time
 
-Development-source capability, not yet published to npm. This adds a date selector to the existing local committed Wiki reader. It is **not** fact-effective history, “what the agent knew then,” a model-generated historical answer or a claim that old prose was true.
+This adds a date selector to the existing local committed Wiki reader. It is **not** fact-effective history, “what the agent knew then,” a model-generated historical answer or a claim that old prose was true.
 
 ```sh
 memobranch wiki snapshot entity:atlas --at 2026-01-15T12:00:00+08:00 --root ./vault

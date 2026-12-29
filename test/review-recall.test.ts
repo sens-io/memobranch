@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import fsPromises, { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:http';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { LlmClient } from '../src/llm.js';
 import { MemoryVault } from '../src/vault.js';
 import { localAdminPrincipal, type Principal } from '../src/policy.js';
+import { obsidianNote, migrateAgentFile } from '../src/note-exchange.js';
 import { reviewDiff } from '../src/review-diff.js';
 import { startWebServer } from '../src/web.js';
 import { withFileLock } from '../src/utils.js';
@@ -81,6 +85,96 @@ test('review: altered and stale plans fail before exposing a comparison', async 
   await assert.rejects(vault.wikiPreview({ ...plan, kind: 'repair' }), /proof|signature/i);
   await vault.wikiApply(plan);
   await assert.rejects(vault.wikiPreview(plan), /changed|manifest/i);
+});
+
+test('Obsidian export and edits are revision-bound and require separate Wiki approval', async t => {
+  const { vault, plan } = await fixture(t);
+  await vault.wikiApply(plan);
+  const dir = await mkdtemp(join(process.cwd(), '.scratch/notes-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'Atlas.md'), key = 'entity:atlas';
+  const input = { action: 'export' as const, file, key };
+  const restricted = new MemoryVault(vault.root, { principal: { ...vault.principal, scopes: ['team'] } });
+  await assert.rejects(obsidianNote(restricted, input));
+  await assert.rejects(obsidianNote(vault, { ...input, file: join(vault.root, 'inside.md') }));
+  await assert.rejects(obsidianNote(vault, { ...input, file: file + ' ' }), /Invalid note selection/);
+  const preview = await obsidianNote(vault, input);
+  assert.ok(preview.status === 'preview');
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  const writers = await Promise.allSettled([1,2].map(() => obsidianNote(vault, { ...input, approval: preview.approval })));
+  assert.equal(writers.filter(result => result.status === 'fulfilled').length, 1);
+  await assert.rejects(obsidianNote(vault, input), /never overwritten/);
+  const second = { ...input, file: join(dir, 'second.md') };
+  const another = await obsidianNote(vault, second);
+  assert.ok(another.status === 'preview');
+  const unlink = fsPromises.unlink;
+  const mock = t.mock.method(fsPromises, 'unlink', async (path: Parameters<typeof unlink>[0]) => {
+    if (String(path).includes('.memobranch-')) throw new Error('cleanup failed');
+    return unlink(path);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await obsidianNote(vault, { ...second, approval: another.approval });
+    assert.ok(result.status === 'exported' && result.cleanupRequired);
+    const third = { ...input, file: join(dir, 'third.md') };
+    const approved = await obsidianNote(vault, third);
+    assert.ok(approved.status === 'preview');
+    const fault = t.mock.method(fsPromises, 'link', async () => { throw new Error('publication failed'); });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(obsidianNote(vault, { ...third, approval: approved.approval }),
+        error => error instanceof AggregateError && error.errors[0].message === 'publication failed' && error.errors[1].message === 'cleanup failed');
+    } finally { fault.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(await readFile(result.cleanupRequired,'utf8'), await readFile(second.file,'utf8'));
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  const original = await readFile(file, 'utf8');
+  const back = { ...input, action: 'return' as const };
+  await assert.rejects(obsidianNote(vault, back), /edited note/);
+  const edit = original.replace('7 days', '14 days');
+  await writeFile(file, edit);
+  const reader = new MemoryVault(vault.root, { principal: { ...vault.principal, tenantId: (await vault.config()).tenantId, permissions: ['read'] } });
+  await assert.rejects(obsidianNote(reader, back), { code: 'AUTHORIZATION_DENIED' });
+  const reviewed = await obsidianNote(vault, back);
+  assert.ok(reviewed.status === 'preview' && reviewed.diff.added);
+  await writeFile(file, edit + 'another change');
+  await assert.rejects(obsidianNote(vault, { ...back, approval: reviewed.approval }), /Review/);
+  await writeFile(file, edit);
+  const proposal = await obsidianNote(vault, { ...back, approval: reviewed.approval });
+  assert.ok(proposal.status === 'proposed');
+  assert.equal((await vault.wikiCatalog()).find(p => p.key === key)?.revision, 1);
+  await vault.wikiApply(proposal.plan);
+  await assert.rejects(obsidianNote(vault, back), /revision changed/);
+});
+
+test('agent migration accepts Markdown, JSON and JSONL only after exact review', async t => {
+  const { vault } = await fixture(t);
+  const dir = await mkdtemp(join(process.cwd(), '.scratch/migrate-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const rows = [{ role: 'user', content: '保留偏好' }, { role: 'assistant', content: 'ok' }];
+  for (const [name, text] of [['AGENTS.md','# Preferences'],['chat.json',JSON.stringify({ messages: rows })],
+    ['chat.jsonl',rows.map(row => JSON.stringify(row)).join('\n')]] as const) {
+    const file = join(dir,name);
+    await writeFile(file,text);
+    await assert.rejects(migrateAgentFile(vault, { file: file + ' ' }), /Invalid migration selection/);
+    const preview = await migrateAgentFile(vault,{ file });
+    assert.ok(preview.status === 'preview');
+    const input = { file, approval: preview.approval };
+    if (name === 'AGENTS.md') {
+      for (const flag of ['--scope','--sensitivity']) {
+        await assert.rejects(promisify(execFile)(process.execPath, [join(process.cwd(),'dist/cli.js'),
+          'migrate-agent','--root',vault.root,'--file',file,flag]), /is required/);
+      }
+    }
+    await assert.rejects(migrateAgentFile(vault,{ ...input, scope: 'public' }));
+    const receipt = await migrateAgentFile(vault,input);
+    assert.ok(receipt.status === 'captured' && !receipt.duplicate);
+    const retry = await migrateAgentFile(vault,input);
+    assert.ok(retry.status === 'captured' && retry.duplicate);
+    assert.ok((await vault.get(receipt.evidenceId)).body.endsWith(text));
+    await writeFile(file, 'changed');
+    await assert.rejects(migrateAgentFile(vault,input));
+  }
+  assert.equal((await vault.listRecords({ collection: 'candidates' })).total, 0);
 });
 
 test('review: correction saves immutable original words and needs a separate approval', async t => {

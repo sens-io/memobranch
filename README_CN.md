@@ -100,43 +100,19 @@ flowchart LR
 
 ## 🚀 快速开始
 
-> **开发分支新增：** [接入配置、获批记忆读取、Wiki 新旧内容比较和纠正](docs/memory-adoption.md)，以及 [37 个可复现评测案例](evaluation/README.md)，目前需从当前源码分支构建，尚未发布到 npm。下方 npm 安装说明仍对应已发布版本。自动采集不会批准正式知识，离线评测也不代表真实模型效果。
+### 先试用，再接入自己的资料库
 
-> **后续批次增量：** [整条记忆的 token 预算、先预览后导入目录、来源版本与日期查询](docs/knowledge-workflows.md)。目录导入只保存证据，可取消并重试；日期指资料保存时间，不是事实生效时间。共享、单独审批的知识整合及可选 OCR 进展见[路线图](docs/remaining-roadmap.md)；本增量同样未发布到 npm。
+在 Node.js 20+ 和 Git 环境中运行以下命令，使用 1.1.0 自带的临时资料库。首次运行需要从 npm 下载软件包。
 
-> **公开网页资料导入：** [明确指定 HTTPS 地址，先预览后保存](docs/public-web-import.md)，检查目标地址与跳转，限制时间和大小；来源变化需重新预览，可取消并重试。只保存证据，不执行 HTML、不自动批准 Wiki。开发源码提供，尚未发布 npm；不是整站爬虫或正文提取器。
+```bash
+npx --yes memobranch@1.1.0 demo
+```
 
-> **持久化 Wiki 编译任务：** [提交证据编号，在网页或独立本地进程中明确执行](docs/wiki-jobs.md)，加密保存计划和进度，支持取消、退出检测及明确重试；审核和应用仍分开，网页批准绑定刚才预览的签名计划。开发源码提供，尚未发布 npm；即使输入为公开资料，也需要现有资料库主密钥。
+打开终端显示的本机地址，在登录页输入同一次启动生成的令牌。去**审核队列**批准 Atlas 的恢复演练记录，再到 **LLM Wiki** 问「Atlas 每日备份保留多久？」。演示会展示来源原文，无需模型密钥。按 Ctrl+C 正常退出时删除演示资料，请只使用示例数据。
 
-> **事实生效时间（开发源码）：** [由审核者明确设置记忆有效期，并按日期查看保留记录](docs/effective-time.md)。当前上下文不使用尚未生效或已结束的记忆；日期查询仍检查当前权限和撤回状态。不是历史 Wiki 重建，也尚未发布到 npm。
+![MemoBranch 演示资料库的总览和操作用量](docs/images/web-overview.jpg)
 
-> **网页时间管理（开发源码）：** [在管理界面查看失效提示、审核 UTC 起止时间、按日期查询保留记忆](docs/web-effective-time.md)。保存绑定刚才读取的版本并需明确确认；未知时间不会自动猜测。本批尚未发布到 npm。
-
-> **本机 PDF 导入（开发源码）：** [先预览再导入有文字层的 PDF，保留原始字节及页码](docs/pdf-import.md)。解析有大小、页数和期限限制，可取消；只保存证据，不做 OCR、视觉还原或自动批准。本批尚未发布到 npm。
-
-> **可选 PDF 指定页面处理（开发源码）：** [本机渲染与 OCR、不可变原件和页面保存、按权限本机读取](docs/local-pdf-processing_CN.md)。导入、保存和读取已通过[本地验收](docs/git-executable-lookup-verification-2026-11-02.md)，包括 macOS 的 Node 20 完整检查；识别文字仍需审核。Windows 实机验证按要求跳过。尚未发布到 npm。
-
-> **指定提交的 Wiki 读取（开发源码）：** [读取完整本地提交中的页面及关联资料](docs/wiki-revision-views.md)，仍检查当前权限、撤回和密钥是否可用。本地只读查看，不是跨账号共享，也不证明历史事实。本批尚未发布到 npm。
-
-> **人工合并审核（开发源码）：** [将旧版本与当前 Wiki 页面组合成签名方案，再明确批准](docs/manual-wiki-merge.md)。保留来源、条件、冲突和更严格的访问限制；不调用模型、不自动批准、不合并 Git 分支。本批尚未发布到 npm。
-
-> **网页合并工作台（开发源码）：** [在本机界面比较历史、编辑草稿，再单独批准](docs/web-manual-merge.md)。编辑会撤掉旧方案的批准入口；保存结果未知时可明确重试原签名方案。本批尚未发布到 npm。
-
-> **Agent 版本与合并工具（开发源码）：** [通过 MCP 或 DeepSeek Harness 读取指定版本、准备人工合并方案](docs/agent-manual-merge.md)。身份由宿主管理，机密资料需明确选择，签名方案仍需单独批准；不自动合并。本批尚未发布到 npm。
-
-> **按保存日期查看 Wiki（开发源码）：** [指定时间，选择本地保留版本](docs/dated-wiki-views.md)，按当前分支直接祖先的 Git 提交者时间查找，继续检查当前权限。返回实际提交及完整内容，不推断当时的事实真伪或生成历史回答。本批尚未发布到 npm。
-
-> **网页日期选择（开发源码）：** [在合并工作台指定时刻，核对实际选中的提交，再单独审核](docs/web-dated-wiki-views.md)。合并准备固定使用该提交；切换方式或日期会取消旧读取、撤掉批准入口，并保留未保存草稿供复制。本批尚未发布到 npm。
-
-> **明确的知识可用时间（开发源码）：** [把选定版本记录为不可修改的观察，再按时间读取有观察支持的内容](docs/knowledge-availability_CN.md)。缺失或冲突的历史显示未知，继续检查当前权限与来源密钥。库、命令行、Agent 和网页入口均通过本地验收；尚未发布 npm。
-
-> **固定版本的共享 Wiki（开发源码）：** [按明确配置的读者权限，读取本机／Git 来源的固定提交](docs/pinned-shared-wiki_CN.md)，继续检查来源、密钥、撤回和到期。库、命令行、MCP/Harness 及网页均已通过本地验收；不新增云端账号，不导入、合并或追回离线明文，尚未发布 npm。
-
-> **明确复制与人工整合 Wiki（开发源码）：** [复制和 Wiki 批准分别进行](docs/shared-wiki-import_CN.md)，保留已编译材料的来源、本机证据和继承限制。库、命令行／MCP／Harness／网页接口及完整运行版本检查均已通过[本地验收与独立审查](docs/git-executable-lookup-verification-2026-11-02.md)。尚未发布 npm。
-
-> **云端与 Git 远端共享（开发源码）：** [自行运行读取服务，或先更新私有 Git 缓存再读取固定版本](docs/cloud-sharing_CN.md)。管理员命令可生成私有账号模板、检查已有授权并在前台启动服务，继续检查当前权限、撤回和到期。[本地验证和独立复核](docs/cloud-host-verification-2026-10-26.md)已通过，尚未发布到 npm。
-
-> **经验验证（开发源码）：** [保存不可修改的执行记录，用独立任务检验流程，再明确确认导出技能文件](docs/validated-experience_CN.md)。提供库、命令行、MCP/Harness 及本机网页管理，由可信宿主程序判断实际结果，不能预填通过结果；默认网页宿主没有验证程序。部分用例通过不代表所有任务有效，不自动安装或执行；尚未发布到 npm。
+[演示指南](docs/demo.md) · [版本变化](CHANGELOG.md) · [客户端接入](docs/integrations.md)
 
 ### 环境要求
 
@@ -170,17 +146,18 @@ npm link
 # 1. 创建 vault
 amem init ~/my-agent-memory --name personal-agent --json
 
-# 2. 捕获原始证据
-amem capture "请记住：默认用中文简洁回答" \
+# 2. 保存原始证据，取得它在资料库内的相对路径
+evidence=$(amem capture "请记住：默认用中文简洁回答" \
   --root ~/my-agent-memory \
   --scope user \
   --sensitivity internal \
-  --json
+  --json | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).evidencePath')
 
 # 3. 创建一个可审核候选
 amem propose "用户偏好简洁的中文回答。" \
   --root ~/my-agent-memory \
   --key "回答语言与风格" \
+  --evidence "${evidence:?请先保存证据}" \
   --kind preference \
   --scope user \
   --confidence 0.95 \
@@ -201,7 +178,22 @@ amem context "如何回复这个用户" --root ~/my-agent-memory
 amem doctor --root ~/my-agent-memory --json
 ```
 
-## 🏗️ 工作原理
+### 按任务查找指南
+
+| 我想做什么 | 相关指南 |
+| --- | --- |
+| 接入 Agent | [客户端配置与可选自动记忆](docs/integrations.md) · [审核与纠正](docs/memory-adoption.md) · [Python 适配器（源码）](https://github.com/sens-io/memobranch/tree/main/python) |
+| 改进召回 | [上下文预算与来源版本](docs/knowledge-workflows.md) · [反馈与排序](docs/adaptive-recall.md) · [回放召回决策](docs/recall-debug.md) |
+| 导入资料 | [目录与 Git 同步](docs/source-sync.md) · [公开网页](docs/public-web-import.md) · [PDF](docs/pdf-import.md) · [可选 OCR](docs/local-pdf-processing_CN.md) · [Obsidian 与聊天迁移](docs/note-exchange.md) |
+| 维护知识 | [编译任务](docs/wiki-jobs.md) · [记忆分支](docs/memory-branches.md) · [图谱与影响分析](docs/knowledge-graph.md) · [经验验证与技能导出](docs/validated-experience_CN.md) |
+| 查看历史 | [事实生效时间](docs/effective-time.md) · [网页时间管理](docs/web-effective-time.md) · [明确记录的知识可用时间](docs/knowledge-availability_CN.md) · [指定提交](docs/wiki-revision-views.md) · [按日期选择](docs/dated-wiki-views.md) |
+| 审核合并 | [手动合并](docs/manual-wiki-merge.md) · [网页比较](docs/web-manual-merge.md) · [网页日期选择](docs/web-dated-wiki-views.md) · [Agent 工具](docs/agent-manual-merge.md) |
+| 共享知识 | [固定版本共享](docs/pinned-shared-wiki_CN.md) · [自托管与 Git 远端](docs/cloud-sharing_CN.md) · [复制与人工整合](docs/shared-wiki-import_CN.md) |
+| 部署与评测 | [Docker Compose](docs/compose.md) · [37 个合成案例](evaluation/README.md) · [验收范围](openspec/changes/expand-agent-workflows/verification.md) |
+
+Python 适配器、Compose 文件与评测脚本请从源码仓库获取。自动采集默认关闭，导入资料后仍需审核才能成为正式知识。
+
+## 🏗 工作原理
 
 ### 系统架构
 
@@ -422,6 +414,8 @@ Git 命令默认最多运行 30 秒，可通过 `AMEM_GIT_TIMEOUT_MS` 调整（`
 
 ## 🖥 Web 管理界面
 
+**离线体验**　[离线演示](docs/demo.md)会打开一个临时的 Atlas 资料库。你可以审核候选记忆、查看备份策略并试用 Wiki 查询，无需配置模型服务。拥有全部读取范围的管理员可以在总览中查看操作次数。
+
 本机管理台提供总览、授权记忆与证据浏览、捕获和候选审核、Wiki 工作流、配置、健康检查及 Git 历史。
 
 > [!NOTE]
@@ -438,7 +432,7 @@ memobranch web --root /absolute/path/to/memory-vault --port 0
 
 - **记忆管理：** 筛选与分页、查看来源、捕获证据、提出候选、批准／拒绝及撤回记忆。
 - **LLM Wiki：** 浏览页面、生成摄取计划、只读问答、明确生成答案回存计划、结构／语义 Lint，以及单独批准计划；目的与规则编辑带版本检查。
-- **编译任务（开发源码，尚未发布 npm）：** 提交已有证据、明确执行一次、查看保存的阶段、取消／重试／删除，并审核刚才预览的计划。离开页面只停止刷新，不停止执行；正常关闭服务会取消它自己启动的任务。
+- **编译任务：** 提交已有证据、明确执行一次、查看保存的阶段、取消／重试／删除，并审核刚才预览的计划。离开页面只停止刷新，不停止执行；正常关闭服务会取消它自己启动的任务。
 - **配置：** 管理员可修改不含秘密的运行参数，过期页面无法覆盖较新的配置；身份、租户、凭据、加密策略和远端 URL 不在网页中管理。
 - **运维：** 健康检查、历史、词法索引重建、事务恢复，以及显式同步已配置的 Git 远端。Web 模式不会启动后台维护调度器。
 

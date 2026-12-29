@@ -23,13 +23,104 @@ async function fixture(run: (options: { client: 'claude-code'; configPath: strin
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
+test('Codex keeps a separator before settings appended directly after installation', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, 'config.toml');
+  const options = { ...base, client: 'codex' as const, configPath };
+  await writeFile(configPath, 'model = "example"');
+  await applyClientSetup(await previewClientSetup(options));
+  await writeFile(configPath, '[features]\nexample = true\n', { flag: 'a' });
+  await removeClientSetup(await previewClientSetup(options));
+  assert.equal(await readFile(configPath, 'utf8'), 'model = "example"\n[features]\nexample = true\n');
+}));
+
+test('Codex preserves TOML comments and refuses an edited managed block', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, 'config.toml');
+  const options = { ...base, client: 'codex' as const, configPath };
+  const before = '# keep\n[mcp_servers.other]\ncommand = "other"';
+  await writeFile(configPath, before);
+  await applyClientSetup(await previewClientSetup(options));
+  assert.equal((await verifyClientSetup(options)).connected, true);
+  const installed = await readFile(configPath, 'utf8');
+  assert.match(installed, /\[mcp_servers\.memobranch\.env\]/);
+  await writeFile(configPath, installed.replace('# End MemoBranch', '# Edited'));
+  await assert.rejects(removeClientSetup(await previewClientSetup(options)), /block changed/);
+  const after = '\n[features]\nexample = false\n';
+  await writeFile(configPath, installed + after);
+  await removeClientSetup(await previewClientSetup(options));
+  assert.equal(await readFile(configPath, 'utf8'), before + after);
+  await writeFile(configPath, '[mcp_servers.memobranch]\ncommand = "other"');
+  await assert.rejects(previewClientSetup(options), /will not be overwritten/);
+}));
+
+test('OpenClaw removes only its own empty containers', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, 'openclaw.json');
+  const options = { ...base, client: 'openclaw' as const, configPath };
+  for (const initial of [{}, { mcp: {} }, { mcp: { servers: {} } }]) {
+    await writeFile(configPath, JSON.stringify(initial));
+    const { revision } = await applyClientSetup(await previewClientSetup(options));
+    await removeClientSetup({ ...options, expectedRevision: revision });
+    assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), initial);
+  }
+  await writeFile(configPath, '{}');
+  await applyClientSetup(await previewClientSetup(options));
+  const edited = JSON.parse(await readFile(configPath, 'utf8'));
+  edited.mcp.servers.other = { command: 'other' };
+  await writeFile(configPath, JSON.stringify(edited));
+  await removeClientSetup(await previewClientSetup(options));
+  assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), { mcp: { servers: { other: { command: 'other' } } } });
+}));
+
+test('OpenClaw uses nested servers and preserves other settings', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, 'openclaw.json');
+  const options = { ...base, client: 'openclaw' as const, configPath };
+  for (const mcp of [null, { servers: [] }, { servers: { $include: 'other.json' } }]) {
+    await writeFile(configPath, JSON.stringify({ mcp }));
+    await assert.rejects(previewClientSetup(options));
+  }
+  const initial = { agents: {}, mcp: { servers: { docs: { command: 'other' } } } };
+  await writeFile(configPath, JSON.stringify(initial));
+  const plan = await previewClientSetup(options);
+  const { revision } = await applyClientSetup(plan);
+  const installed = JSON.parse(await readFile(configPath, 'utf8'));
+  assert.equal(installed.mcpServers, undefined);
+  const entry = installed.mcp.servers.memobranch;
+  assert.equal(entry.transport, 'stdio');
+  assert.equal(entry.type, undefined);
+  assert.equal(entry.env.AMEM_ACTOR_ID, 'openclaw');
+  assert.equal((await verifyClientSetup(options)).connected, true);
+  await assert.rejects(removeClientSetup({ ...base, configPath, expectedRevision: revision }), /ownership/);
+  await removeClientSetup({ ...options, expectedRevision: revision });
+  assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), initial);
+}));
+
+test('Cursor preserves other servers, verifies real MCP and refuses cross-client removal', async () => fixture(async (base, dir) => {
+  const configPath = join(dir, '.cursor', 'mcp.json');
+  const options = { ...base, client: 'cursor' as const, configPath };
+  await mkdir(join(dir, '.cursor'));
+  const initial = { mcpServers: { other: { command: 'other' } } };
+  await writeFile(configPath, JSON.stringify(initial));
+  const plan = await previewClientSetup(options);
+  assert.equal(plan.entry.env.AMEM_ACTOR_ID, 'cursor');
+  assert.equal(plan.entry.env.AMEM_PERMISSIONS, 'read');
+  const { revision } = await applyClientSetup(plan);
+  assert.equal((await verifyClientSetup(options)).connected, true);
+  await assert.rejects(removeClientSetup({ ...base, configPath, expectedRevision: revision }), /ownership/);
+  await removeClientSetup({ ...options, expectedRevision: revision });
+  assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), initial);
+}));
+
 test('preview is side-effect-free and a fresh launch uses a tenant-bound read-only principal', async () => fixture(async (options) => {
   const plan = await previewClientSetup(options);
   assert.equal(plan.expectedRevision, 'missing');
   assert.equal(plan.change, 'add');
   assert.equal(existsSync(join(options.configPath, '..')), false);
   assert.equal(plan.entry.env.AMEM_PERMISSIONS, 'read');
-  assert.doesNotMatch(JSON.stringify(plan.entry), /AMEM_MASTER_KEY|AMEM_LLM_API_KEY|OPENAI_API_KEY|review|admin/);
+  assert.doesNotMatch(JSON.stringify(plan.entry), /AMEM_MASTER_KEY|AMEM_LLM_API_KEY|OPENAI_API_KEY/);
+  assert.doesNotMatch(plan.entry.env.AMEM_PERMISSIONS, /review|admin/);
+  assert.deepEqual(Object.keys(plan.entry.env).sort(), [
+    'AMEM_ACTOR_ID', 'AMEM_ACTOR_NAME', 'AMEM_ALLOWED_SCOPES', 'AMEM_MAX_SENSITIVITY',
+    'AMEM_PERMISSIONS', 'AMEM_TENANT_ID', 'AMEM_VAULT',
+  ]);
   const principal = principalFromEnv(plan.entry.env);
   assert.deepEqual(principal.permissions, ['read']);
   assert.equal((await new MemoryVault(options.vaultRoot, { principal }).config()).tenantId, plan.entry.env.AMEM_TENANT_ID);

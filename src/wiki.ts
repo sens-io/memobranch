@@ -72,7 +72,7 @@ const lintSchema = z.object({ suggestions: z.array(z.object({
   evidenceIds: z.array(z.string().min(1).max(100)).max(100),
   repairs: z.array(wikiPageDraftSchema).min(1).max(40).optional(),
 }).strict()).max(100) }).strict();
-const generatedLinksMarker = '<!-- MEMOBRANCH_WIKI_LINKS -->';
+export const generatedLinksMarker = '<!-- MEMOBRANCH_WIKI_LINKS -->';
 
 export class WikiEngine {
   constructor(private readonly port: WikiPort) {}
@@ -156,7 +156,7 @@ export class WikiEngine {
     return { duplicate: false, plan, commit: (await this.apply(plan)).commit };
   }
 
-  async apply(value: unknown): Promise<{ pageIds: string[]; commit: string | null }> {
+  async apply(value: unknown, checkBranch?: () => Promise<void>): Promise<{ pageIds: string[]; commit: string | null }> {
     authorize(this.port.principal, 'review');
     const plan = checked(wikiPlanSchema, value);
     if (plan.integration) assertWikiIntegrationPlanSize(plan);
@@ -172,6 +172,7 @@ export class WikiEngine {
       for (const boundary of importedBounds) assertWikiImportTime(boundary);
     };
     const result = await this.port.mutate('review', 'wiki-apply', async () => {
+      await checkBranch?.();
       const state = await this.load('review', false, plan.merge?.selection ?? plan.integration?.selection);
       state.sourceIds = plan.sourceIds;
       if (state.config.vaultId !== plan.vaultId) fail('Wiki plan belongs to another vault');

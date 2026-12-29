@@ -1,6 +1,6 @@
 # Durable local Wiki compilation
 
-Development-source feature; not yet published to npm. Imports save evidence; these jobs turn **existing evidence IDs** into a persisted proposal. Running a worker never approves pages or writes canonical evidence/Wiki/Git. Review and apply remain separate.
+Imports save evidence; these jobs turn **existing evidence IDs** into a persisted proposal. Running a worker never approves pages or writes canonical evidence/Wiki/Git. Review and apply remain separate.
 
 ## Submit, work, review
 
@@ -40,9 +40,9 @@ const review = await vault.wikiReviewJob(submitted.id); // plan + comparison fro
 
 Statuses: `queued`, `running`, `ready` (proposal saved), `duplicate` (the existing compiler verified completed canonical ingestion), `failed`, `cancelled`. Running stages distinguish `compiling` and `validating`; there is no invented percentage. `ready` records that compilation completed then, **not** that the plan is still current or approved. Plan retrieval/preview/apply reject changed configuration, knowledge or support lifecycle, and insufficient current authority, using existing signed-plan checks. Broader current authority does not broaden the job's original context. Enqueue a new job to recompile changed context; explicit retry is for failed/cancelled jobs.
 
-## Web console (development source)
+## Web console
 
-Open the existing authenticated console and choose **编译任务**. This page is not yet in the published npm release. The startup process still supplies the master key, model credentials, identity and tenant; the browser cannot set them.
+Open the existing authenticated console and choose **编译任务**. The startup process still supplies the master key, model credentials, identity and tenant; the browser cannot set them.
 
 - Submit 1–40 existing evidence IDs and a 1–40 page limit. Submission only saves a queued task. **执行一次** explicitly requests one attempt; **重新排队** does not execute it automatically.
 - The server acknowledges accepted execution before compilation completes. Check persisted status; acknowledgement is not success or even proof that a competing CLI worker did not claim it first. One Web handle owns at most one attempt. It never drains the queue or installs a scheduler.

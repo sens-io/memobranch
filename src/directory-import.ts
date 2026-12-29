@@ -115,7 +115,8 @@ async function applySnapshot(vault: MemoryVault, input: DirectoryImportPlan, opt
   }
 }
 
-async function scanDirectory(directory: string) {
+/** @internal Local adapters only. */
+export async function scanDirectory(directory: string, allowEmpty = false) {
   throwIfCancelled();
   if (typeof directory !== 'string' || !directory.trim()) throw new AgentMemoryError('VALIDATION_FAILED', 'An explicit source directory is required');
   const root = await realpath(resolve(directory));
@@ -163,14 +164,14 @@ async function scanDirectory(directory: string) {
   if (currentRoot.dev !== rootStat.dev || currentRoot.ino !== rootStat.ino || await realpath(root) !== root) {
     throw new AgentMemoryError('VALIDATION_FAILED', 'Import source directory changed during preview');
   }
-  if (!files.length) throw new AgentMemoryError('VALIDATION_FAILED', 'No supported text or Markdown files found');
+  if (!files.length && !allowEmpty) throw new AgentMemoryError('VALIDATION_FAILED', 'No supported text or Markdown files found');
   const payload = { version: 1 as const, root, files, totalBytes };
   const plan = { ...payload, revision: sha256(JSON.stringify(payload)) };
   serializeDirectoryImportPlan(plan);
   return { plan, contents };
 }
 
-async function readBoundedFile(root: string, path: string, maximum = MAX_FILE_BYTES): Promise<Buffer> {
+export async function readBoundedFile(root: string, path: string, maximum = MAX_FILE_BYTES): Promise<Buffer> {
   const canonical = await realpath(path);
   if (canonical !== path || !canonical.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) throw new AgentMemoryError('VALIDATION_FAILED', 'Import source escaped its directory');
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

@@ -1,3 +1,7 @@
+import { memoryBranch } from './memory-branch.js';
+import { inspectGraph, graphInput } from './wiki-graph.js';
+import { inspectRecall, debugOptions, type RecallDecision } from './recall-debug.js';
+import { rankingFactor } from './adaptive-recall.js';
 import { existsSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { lstat, mkdir, readFile, readdir, rm } from 'node:fs/promises';
@@ -51,6 +55,8 @@ import { reviewDiff } from './review-diff.js';
 import { assertWikiImportTime, isWikiImportUri, readWikiImportArtifact, wikiImportRestrictions } from './wiki-import-artifact.js';
 
 export interface MemoryVaultOptions {
+  /** @internal Do not inherit Git paths or user configuration in a disposable demo. */
+  isolatedGit?: boolean;
   llm?: LlmClient;
   principal?: Principal;
   masterKey?: string;
@@ -137,6 +143,51 @@ export class MemoryVault {
   }
 
   async wikiCatalog() { return this.wikiEngine().catalog(); }
+  async wikiGraph(options: z.input<typeof graphInput>) {
+    const input = graphInput.safeParse(options);
+    if (!input.success) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid Wiki graph request');
+    const { key, at, commit } = input.data;
+    if (at && commit) throw new AgentMemoryError('VALIDATION_FAILED', 'Choose one historical selector');
+    if (at !== undefined || commit !== undefined) {
+      const { snapshot, validate } = await this.wikiSnapshotWithValidation(at !== undefined ? { at, pageKeys: [key] } : { commit: commit!, pageKeys: [key] });
+      const graph = inspectGraph(snapshot.pages, key);
+      validate();
+      return { ...graph, mode: 'historical-support' as const, commit: snapshot.commit, selection: snapshot.selection };
+    }
+    const identity = stableWikiJson(this.principal);
+    const deadlines: number[] = [];
+    const result = await this.settledRead(async () => {
+      const pages = await this.wikiEngine().referencePages({});
+      const focus = pages.find(p => (p.meta.type === 'memory' ? 'legacy:' + p.meta.id : p.meta.key) === key);
+      if (!focus) throw new AgentMemoryError('NOT_FOUND', 'Wiki page unavailable');
+      const log = await this.git.run(['log', '--first-parent', '-50', '--format=%H %cI', '--', focus.path]);
+      const timeline: Array<{ commit: string; committedAt: string }> = [];
+      for (const line of log.split('\n').filter(Boolean).reverse()) {
+        const [hash, time] = line.split(' ');
+        try {
+          const { support } = await this.wikiSnapshotWithValidation({ commit: hash!, pageKeys: [key] });
+          if (support.expiresAt) deadlines.push(Date.parse(support.expiresAt));
+          timeline.push({ commit: hash!, committedAt: time! });
+        } catch (error) {
+          throwIfCancelled();
+          if (!(error instanceof AgentMemoryError) || !['AUTHORIZATION_DENIED','NOT_FOUND','VALIDATION_FAILED','CONTENT_TOO_LARGE','ENCRYPTION_KEY_UNAVAILABLE'].includes(error.code)) throw error;
+        }
+      }
+      const graph = inspectGraph(pages, key);
+      const selected = new Set(graph.nodes.map(n => n.key));
+      for (const { meta } of pages) {
+        if (!selected.has(meta.type === 'memory' ? 'legacy:' + meta.id : meta.key)) continue;
+        if (meta.expiresAt) deadlines.push(Date.parse(meta.expiresAt));
+        if (meta.type === 'memory' && meta.validUntil) deadlines.push(Date.parse(meta.validUntil));
+      }
+      return { timeline, ...graph, mode: 'current' as const };
+    });
+    throwIfCancelled();
+    if (identity !== stableWikiJson(this.principal) || deadlines.some(end => Date.now() >= end)) {
+      throw new AgentMemoryError('VALIDATION_FAILED', 'Graph authority or availability changed during inspection');
+    }
+    return result;
+  }
   async wikiSnapshot(options: WikiSnapshotOptions | WikiDatedSnapshotOptions): Promise<WikiSnapshot> {
     const result = await this.readWikiSnapshot(options); result.validate(); return result.snapshot;
   }
@@ -327,11 +378,16 @@ export class MemoryVault {
     }
     return result;
   }
+  async memoryBranch(input: unknown) {
+    return memoryBranch(this, this.encryption, input, action => this.settledRead(action),
+      (plan, check) => this.wikiEngine().apply(plan, check));
+  }
+
   private wikiJobsEngine(): WikiJobs {
     const bound = async (ceiling: WikiJobCeiling, review = false) => {
       const config = await this.config();
       if (review) for (const scope of ceiling.scopes) authorize(this.principal, 'review', { tenantId: config.tenantId, scope, sensitivity: ceiling.maxSensitivity });
-      return new MemoryVault(this.root, { llm: this.llm, ...(this.journalKey === undefined ? {} : { masterKey: this.journalKey }),
+      return new MemoryVault(this.root, { llm: this.llm, isolatedGit: this.git.isolated, ...(this.journalKey === undefined ? {} : { masterKey: this.journalKey }),
         principal: { id: this.principal.id, name: this.principal.name, tenantId: config.tenantId,
           ...(this.principal.email === undefined ? {} : { email: this.principal.email }),
           permissions: review ? ['read', 'review'] : ['read', 'write'], scopes: [...ceiling.scopes], maxSensitivity: ceiling.maxSensitivity } });
@@ -409,7 +465,7 @@ export class MemoryVault {
     const normalized = options instanceof LlmClient ? { llm: options } : options;
     this.llm = normalized.llm ?? new LlmClient();
     this.principal = normalized.principal ?? localAdminPrincipal();
-    this.git = new GitStore(this.root);
+    this.git = new GitStore(this.root, normalized.isolatedGit);
     this.journalKey = normalized.masterKey ?? process.env.AMEM_MASTER_KEY;
     this.encryption = new EncryptionManager(this.root, this.journalKey);
     this.telemetry = new OperationsTelemetry(this.root);
@@ -704,6 +760,10 @@ export class MemoryVault {
 
   async experienceCapture(input: ExperienceTraceInput, classification: { scope?: Scope; sensitivity?: Sensitivity } = {}) {
     return this.experienceEngine().capture(input, classification);
+  }
+
+  async experienceLearn(input: import('./experience.js').FailureLessonInput) {
+    return this.experienceEngine().learn(input);
   }
 
   async experiencePrepare(options: ExperiencePrepareOptions) {
@@ -1108,15 +1168,127 @@ export class MemoryVault {
     });
   }
 
-  async recall(query: string, options: SearchOptions & ContextBudgetOptions = {}): Promise<RecallResult> {
+  async learningView(view: 'profile' | 'suggestions', options: { offset?: number; limit?: number; includeSensitive?: boolean; includeSecret?: boolean } = {}) {
+    const parsed = z.object({ offset: z.number().int().nonnegative().safe().default(0),
+      limit: z.number().int().min(1).max(100).default(30), includeSensitive: z.boolean().optional(),
+      includeSecret: z.boolean().optional() }).strict().safeParse(options);
+    if (!parsed.success || !['profile', 'suggestions'].includes(view)) {
+      throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid learning view or pagination');
+    }
+    return this.settledRead(async () => {
+      const config = await this.config();
+      const documents = await this.readDirectory<MemoryMeta>('wiki', 'read', {
+        includeSensitive: parsed.data.includeSensitive === true, includeSecret: parsed.data.includeSecret === true,
+      });
+      const visible = documents.filter(doc => doc.meta.type === 'memory' &&
+        (doc.meta.status === 'active' || doc.meta.status === 'conflicted'));
+      // readDirectory validates evidence references while materializing each memory.
+      const now = Date.now();
+      const seen = new Map<string, string>();
+      const items: Array<{ id: string; revision: number; key: string; reason: string; relatedId?: string;
+        statement?: string; conditions?: string[]; evidence?: string[] }> = [];
+      for (const doc of visible.sort((a, b) => a.meta.id.localeCompare(b.meta.id))) {
+        throwIfCancelled();
+        const m = doc.meta;
+        const ref = { id: m.id, revision: m.revision, key: m.key };
+        const expired = Boolean(m.expiresAt && Date.parse(m.expiresAt) <= now || m.validUntil && Date.parse(m.validUntil) <= now);
+        if (view === 'profile') {
+          if (m.scope === 'user' && m.kind === 'preference' && m.status === 'active' && !expired && factEffectiveAt(m, now)) {
+            items.push({ ...ref, reason: 'preference', statement: candidateStatement(doc.body),
+              conditions: [...m.conditions, ...factValidityConditions(m)], evidence: [...m.evidence] });
+          }
+          continue;
+        }
+        if (expired) { items.push({ ...ref, reason: 'expired' }); continue; }
+        if (!factEffectiveAt(m, now)) continue;
+        if (m.status === 'conflicted') { items.push({ ...ref, reason: 'conflict' }); continue; }
+        if (m.feedback && m.feedback.harmful > m.feedback.helpful) items.push({ ...ref, reason: 'negative-feedback' });
+        if (now - Date.parse(m.validatedAt) >= 90 * 86400000) items.push({ ...ref, reason: 'revalidate' });
+        const identity = JSON.stringify([m.scope, m.kind, m.sensitivity, normalizeStatement(doc.body),
+          m.conditions, m.validFrom, m.validUntil, m.expiresAt]);
+        const relatedId = seen.get(identity);
+        if (relatedId) items.push({ ...ref, reason: 'possible-duplicate', relatedId });
+        else seen.set(identity, m.id);
+      }
+      const offset = parsed.data.offset, limit = Math.min(parsed.data.limit, config.limits.maxResults);
+      return { view, items: items.slice(offset, offset + limit), nextOffset: offset + limit < items.length ? offset + limit : null };
+    });
+  }
+
+  async recordFeedback(id: string, expectedRevision: number, outcome: 'helpful' | 'harmful') {
+    if (typeof id !== 'string' || !/^mem-[a-f0-9]{12}$/.test(id) || !Number.isSafeInteger(expectedRevision)
+        || expectedRevision < 1 || !['helpful', 'harmful'].includes(outcome)) {
+      throw new AgentMemoryError('VALIDATION_FAILED', 'Expected a memory ID, revision and helpful or harmful outcome');
+    }
+    const changed = await this.withMutation('review', this.principal, 'feedback', 'memory: record feedback', async () => {
+      const memory = await this.findOneMemory(id, 'review');
+      const meta = memory.meta;
+      if (meta.id !== id || meta.revision !== expectedRevision || meta.status !== 'active' || !factEffectiveAt(meta)
+          || (meta.expiresAt && Date.parse(meta.expiresAt) <= Date.now())) {
+        throw new AgentMemoryError('VALIDATION_FAILED', 'Review the current active memory revision before rating');
+      }
+      await this.assertEvidenceReferences(meta.evidence, 'review');
+      const ratedAt = nowIso();
+      const lastUsed = outcome === 'helpful' ? ratedAt : (meta.feedback?.lastUsed ?? meta.validatedAt);
+      const feedback = { helpful: 0, harmful: 0, ...meta.feedback, lastUsed };
+      feedback[outcome]++;
+      if (!Number.isSafeInteger(feedback[outcome])) throw new AgentMemoryError('VALIDATION_FAILED', 'Feedback limit reached');
+      meta.feedback = feedback;
+      meta.updatedAt = ratedAt;
+      meta.revision++;
+      await this.writeDocument(memory);
+      await this.appendLog('feedback', this.principal, id);
+      return { memoryId: id, revision: meta.revision, feedback };
+    });
+    return { ...changed.value, commit: changed.commit };
+  }
+
+  async recall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean } = {}): Promise<RecallResult> {
+    return this.executeRecall(query, options);
+  }
+
+  async debugRecall(query: string, options: z.input<typeof debugOptions> = {}, previous?: unknown) {
+    const parsed = debugOptions.safeParse(options);
+    if (!parsed.success || typeof query !== 'string') throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid debug recall options');
+    return this.settledRead(async () => {
+      const config = await this.config();
+      if (!query.trim() || query.length > config.limits.maxQueryCharacters) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid recall query');
+      return inspectRecall(this.root, config, this.principal, query, previous, decisions =>
+        this.executeRecall(query, parsed.data as SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions));
+    });
+  }
+
+  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions?: RecallDecision[]): Promise<RecallResult> {
     const requested = options.maxCharacters ?? 12_000;
     if (!Number.isSafeInteger(requested) || requested < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Recall character budget must be a positive integer');
     return this.settledRead(async () => {
       const config = await this.config();
-      const records = await this.recallRecords(query, options);
+      const records = await this.recallRecords(query, options.adaptive === true ? { ...options, limit: config.limits.maxResults } : options);
+      const baseline = decisions ? new Map(records.map(item => [item.record.id, item.hit.score])) : undefined;
+      let limited: typeof records = [];
+      if (options.adaptive === true) {
+        const now = Date.now();
+        for (const record of records) {
+          if (record.document.meta.type === 'memory') {
+            record.hit = { ...record.hit, score: record.hit.score * rankingFactor(record.document.meta, now) };
+          }
+        }
+        records.sort((a, b) => b.hit.score - a.hit.score);
+        const limit = options.limit ?? 8;
+        if (!Number.isSafeInteger(limit) || limit < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid adaptive recall limit');
+        limited = records.splice(limit);
+      }
       const packed = packContext(records.map(({ record }) => ({ id: record.id, section: 'retrieved', text: JSON.stringify(record) })),
         { ...options, maxCharacters: Math.min(requested, config.limits.maxContextCharacters) });
       const selected = new Set(packed.selected.map(block => block.id));
+      if (decisions && baseline) {
+        const omitted = new Map(packed.budget.omitted.map(item => [item.id, item.reason]));
+        for (const [index, { hit, record }] of [...records, ...limited].entries()) {
+          decisions.push({ id: record.id, revision: record.revision, rank: index + 1, score: hit.score,
+            baseline: baseline.get(record.id)!, semantic: hit.semanticApplied === true,
+            reason: index >= records.length ? 'limit' : selected.has(record.id) ? 'selected' : omitted.get(record.id) ?? 'budget' });
+        }
+      }
       return { text: packed.text, truncated: packed.truncated, budget: packed.budget,
         memories: records.filter(item => selected.has(item.record.id) && item.ordinary).map(({ hit, record }) => ({ ...hit, snippet: record.body })),
         wikiPages: records.filter(item => selected.has(item.record.id) && !item.ordinary).map(item => item.record) };
@@ -1150,6 +1322,19 @@ export class MemoryVault {
 
   async reindex(semantic = false): Promise<ReindexResult> {
     return this.refreshSearchIndex(semantic, 'maintain');
+  }
+
+  /** @internal Local sync compares immutable evidence under the current read policy. */
+  async sourceInventory(prefix: string, scope: Scope, sensitivity: Sensitivity) {
+    return this.settledRead(async () => {
+      const config = await this.config();
+      authorize(this.principal, 'read', { tenantId: config.tenantId, scope, sensitivity });
+      const records = await this.readDirectory<EvidenceMeta>('evidence', 'read', {
+        includeSensitive: sensitivity === 'sensitive', includeSecret: sensitivity === 'secret'
+      });
+      return records.flatMap(({ meta }) => meta.type === 'evidence' && meta.scope === scope && meta.sensitivity === sensitivity
+        && meta.sourceUri?.startsWith(prefix) ? [{ uri: meta.sourceUri, digest: meta.sha256, id: meta.id }] : []);
+    });
   }
 
   async sourceTimeline(sourceUri: string, options: SourceTimelineOptions = {}) {

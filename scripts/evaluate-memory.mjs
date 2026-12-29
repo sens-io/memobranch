@@ -265,7 +265,17 @@ export function summarize(results, selectedStrategies) {
   return selectedStrategies.map((strategy) => {
     const rows = results.filter((row) => row.strategy === strategy);
     const statuses = ['pass', 'fail', 'error', 'budget-skipped'];
-    return { strategy, total: rows.length, ...Object.fromEntries(statuses.map((status) => [status, rows.filter((row) => row.status === status).length])), refusalCases: rows.filter((row) => row.expectedStatus !== 'answer').length, refusalPassed: rows.filter((row) => row.expectedStatus !== 'answer' && row.status === 'pass').length, meanQueryLatencyMs: rows.filter((row) => row.queryLatencyMs != null).length ? round(rows.reduce((sum, row) => sum + (row.queryLatencyMs ?? 0), 0) / rows.filter((row) => row.queryLatencyMs != null).length) : null };
+    const calls = rows.flatMap(row => row.calls ?? []).filter(call => call.provider);
+    const measured = calls.length > 0 && calls.every(call => call.tokens != null);
+    const priced = calls.length > 0 && calls.every(call => Number.isFinite(call.costUsd));
+    const usage = { requests: calls.length, errors: calls.filter(call => call.status === 'error').length,
+      input: measured ? calls.reduce((sum, call) => sum + call.tokens.input, 0) : null,
+      output: measured ? calls.reduce((sum, call) => sum + call.tokens.output, 0) : null,
+      costUsd: priced ? calls.reduce((sum, call) => sum + call.costUsd, 0) : null };
+    const falseRefusals = rows.filter(row => row.expectedStatus === 'answer' &&
+      ['conflict', 'insufficient'].includes(row.answer?.status)).length;
+    const unsupportedAnswers = rows.filter(row => row.expectedStatus !== 'answer' && row.answer?.status === 'answer').length;
+    return { strategy, usage, falseRefusals, unsupportedAnswers, total: rows.length, ...Object.fromEntries(statuses.map((status) => [status, rows.filter((row) => row.status === status).length])), refusalCases: rows.filter((row) => row.expectedStatus !== 'answer').length, refusalPassed: rows.filter((row) => row.expectedStatus !== 'answer' && row.status === 'pass').length, meanQueryLatencyMs: rows.filter((row) => row.queryLatencyMs != null).length ? round(rows.reduce((sum, row) => sum + (row.queryLatencyMs ?? 0), 0) / rows.filter((row) => row.queryLatencyMs != null).length) : null };
   });
 }
 
@@ -279,6 +289,10 @@ export function renderMarkdown(report) {
     '| Strategy | Cases | Pass | Fail | Error | Budget skipped | Refusals passed / cases | Mean query ms |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ...report.summary.map((row) => `| ${row.strategy} | ${row.total} | ${row.pass} | ${row.fail} | ${row.error} | ${row['budget-skipped']} | ${row.refusalPassed} / ${row.refusalCases} | ${row.meanQueryLatencyMs ?? 'unavailable'} |`), '',
+    '| Strategy | Requests | Provider errors | Input tokens | Output tokens | USD | False refusals | Answers when refusal expected |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    ...report.summary.map(row => '| ' + [row.strategy, row.usage.requests, row.usage.errors, row.usage.input ?? 'unknown', row.usage.output ?? 'unknown',
+      row.usage.costUsd ?? 'unknown', row.falseRefusals, row.unsupportedAnswers].join(' | ') + ' |'), '',
     `Provider HTTP requests: ${report.usage.requests}; completed: ${report.usage.completed}; errors: ${report.usage.errors}. Actual tokens: ${report.usage.tokens == null ? 'unavailable (at least one response omitted usage, or no paid provider was used)' : JSON.stringify(report.usage.tokens)}.`,
     `Cost (USD): ${report.usage.costUsd == null ? 'unavailable; no fabricated zero or assumed provider price' : report.usage.costUsd}. Price source: ${report.usage.priceSource}.`,
     `Semantic review: **not reviewed**, ${report.results.length} results require the documented human rubric. Human corrections: not collected (count unavailable). No confidence interval, statistical significance or production success claim is made.`,

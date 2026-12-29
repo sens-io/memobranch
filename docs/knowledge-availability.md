@@ -1,9 +1,9 @@
-# Explicit knowledge availability (development source)
+# Explicit knowledge availability
 
 Library core and CLI/MCP/Harness/Web adapters are accepted locally in development
 source. See the [adapter verification and limits](knowledge-availability-adapters-verification-2026-10-24.md).
 This is separate from Git-date revision views and fact-effective time queries.
-No npm publication or real-world model knowledge measurement is implied.
+This does not measure when a model understood a fact.
 See the [core verification and limits](knowledge-availability-verification-2026-10-24.md).
 
 ```ts
@@ -67,7 +67,7 @@ ready transaction already settling. Post-save authority failures carry only
 ordinary committed-cancellation metadata remains available. Inspect current records
 and history before retrying. No database, migration or required configuration.
 
-## CLI and agent tools (development source)
+## CLI and agent tools
 
 ```sh
 memobranch wiki observe concept:deployment --confirm --root /path/to/vault
@@ -90,7 +90,7 @@ the historical reader only with read; MCP still rejects unauthorized execution.
 Agent results must fit 9 MiB including escaping; over-budget complete results fail,
 never silently truncate. No automatic observation, model evaluation or approval.
 
-## Local Web management (development source)
+## Local Web management
 
 Open **知识可用时间** (Knowledge availability) in the authenticated local console.
 Enter 1–25 keys, one per line, and select authorized confidential material explicitly.

@@ -1,6 +1,6 @@
 # Human-reviewed historical/current Wiki merges
 
-Development-source capability, not in published npm 1.1.0. This combines an existing compiled page with its history in the **same vault**. It does not merge Git branches, import another private vault, grant team access, ask a model to choose the truth or resolve conflicts automatically.
+This combines an existing compiled page with its history in the **same vault**. It does not merge Git branches, import another private vault, grant team access, ask a model to choose the truth or resolve conflicts automatically.
 
 ## Prepare, inspect, approve separately
 

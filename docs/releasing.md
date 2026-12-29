@@ -14,6 +14,8 @@ If publication fails or registry verification is delayed, **do not blindly retry
 
 ## 1.1.0
 
+See the [changelog](../CHANGELOG.md) for agent workflows, source-only tools and upgrade notes.
+
 - Bundled local, authenticated Web management console (`memobranch web`).
 - Memory/evidence management, candidate review, Wiki workflows, settings and operations.
 - Token authentication, loopback-only binding, permission checks and cancellation boundaries.

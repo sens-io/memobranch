@@ -2,6 +2,28 @@
 
 MemoBranch provides a preview-first Claude Code project configuration and automatic memory for DeepSeek Harness. Claude Code receives MCP tools; Harness can additionally retrieve approved memory before each model request and queue completed conversations for review. Automatic behavior is disabled by default.
 
+## Optional automatic memory for Claude Code and Codex
+
+MCP setup alone leaves automatic memory off. A trusted host can register the built `dist/turn-hook.js` as a synchronous command hook in [Claude Code](https://code.claude.com/docs/en/hooks) or [Codex](https://developers.openai.com/codex/hooks/). Run it with Node and five fixed arguments in order: client (`claude-code` or `codex`), mode, absolute vault directory, absolute project directory and vault tenant ID. Use trusted absolute executable and script paths. Never substitute event fields into a shell command.
+
+Register UserPromptSubmit for `recall`, Stop for `capture`, or both for `recall-and-capture`. Remove the handlers or select `off` to disable. Both the process and event working directories must match the project root. Subdirectories and identified subagents are excluded. Allow enough time for the eight-second vault operation and process startup.
+
+Recall sends up to eight approved project/public records within 6000 characters to the client as reference data. Capture saves just the final assistant reply as internal project evidence. Replies can quote user data or secrets. Enable only in projects where that classification and audience are appropriate. The hook does not open transcripts or read event-provided authority. It skips recursive stops, errors, prompts over 2000 characters and replies over 20000 characters. Errors yield no context and a generic diagnostic. A Stop event indicates a client turn ending, not proof of task success. Review evidence separately.
+
+## Codex project setup
+
+Choose `codex` as the setup client in the project root. The default path is `.codex/config.toml`. Preview and explicitly apply the reviewed revision as below. The generated [Codex MCP server](https://developers.openai.com/codex/mcp/) uses stdio and the Codex actor. Verify probes the server directly. Codex must trust the project to load project configuration. Remove checks the exact managed block and preserves unrelated TOML and comments. If the block has been reformatted, inspect manually. Keep configuration backups private.
+
+## OpenClaw setup
+
+Select `openclaw` as the client and supply the host's explicit `--config` path for every operation. Use the preview, revision-bound apply, verify and remove steps below. MemoBranch writes a local stdio entry to [OpenClaw's mcp.servers](https://docs.openclaw.ai/tools/mcp) with read-only access by default. Use a strict JSON file with inline server settings. JSON5 extensions and includes along the server path require manual setup. Keep backups private as they contain the original settings.
+
+Verification starts the generated server directly. The Gateway must have access to the same Node executable, package and vault. Check Settings → MCP for tool availability under the Gateway policy. Setup does not start a Gateway or enable automatic capture.
+
+## Cursor project setup
+
+Select `cursor` as the setup client from the project root. The default is [Cursor's project MCP file](https://cursor.com/guides/coding-agent-mcp) at `.cursor/mcp.json`. Preview, revision-bound apply, verification and removal use the same steps as Claude Code below. The server uses the Cursor actor and read-only permissions by default. Verification starts the generated MCP server directly. Review the server in Cursor before use. This setup does not enable conversation capture.
+
 ## Claude Code project setup
 
 Initialize the vault separately with `amem init /absolute/path/to/vault`. Build or install MemoBranch before setup so its packaged MCP entry exists. The preview reads the vault configuration and reports whether model credentials exist in the current environment; it does not contact a model, modify a client, or initialize an absent vault.

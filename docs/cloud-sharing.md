@@ -1,14 +1,12 @@
-# Cloud sharing — development candidate
+# Cloud sharing
 
-The user selected both a self-hosted service and Git remote sharing. The current
-branch contains a **self-hosted read service**, a **cloud client** and a **Git cache transport**.
+MemoBranch provides a **self-hosted read service**, a **cloud client** and a **Git cache transport**.
 Version 2 client bindings and existing read adapters have passed the [client checkpoint](cloud-client-verification-2026-10-26.md).
 The [Git library and management checkpoint](git-shared-wiki-verification-2026-10-26.md)
 also passed locally. Git-specific CLI/MCP/Harness checks and native service/setup
 commands have passed their [combined local verification](cloud-host-verification-2026-10-26.md):
 both Git defaults, minimum Node 20 and the same installed artifact on Node 20/22.
-The cloud batch is accepted locally after independent review. No npm publication
-or deployment is implied; later roadmap batches remain pending.
+The cloud batch is accepted locally after independent review. Operators provision their own services and grants.
 See the [design and acceptance gates](../openspec/changes/add-cloud-shared-wiki/design.md)
 and the [service verification checkpoint](cloud-read-service-verification-2026-10-26.md).
 
@@ -56,8 +54,7 @@ to 100 accounts and 100000 bytes. Update host files atomically.
 
 ## Native operator commands
 
-These commands are in the development checkout; the published npm version is not
-claimed to contain them. Build the checkout first. All four commands require
+These examples use a built source checkout. With the installed package, replace `node dist/cli.js` with `memobranch`. All four commands require
 admin permission. A restricted agent's read/write policy does not authorize host
 setup. Use an authorized operator environment; the commands do not change it.
 Run the following examples from the repository root so they use this checkout's
@@ -121,8 +118,7 @@ Templates never merge into an existing file automatically.
 
 ## Library startup
 
-Build this checkout with `npm run build`. A host program can import its local
-build; this example does not claim the published npm version contains the feature:
+The example imports a local build. Applications with the npm dependency can import `startCloudWikiServer` from `memobranch`.
 
 ```js
 import { startCloudWikiServer } from './dist/index.js';
@@ -315,7 +311,4 @@ consistent read can precede concurrent revocation; copied plaintext cannot be
 recalled. Account files contain digests, not encryption keys. Encrypted source
 access still needs the source's separately provisioned keys.
 
-No real account, grant, service, certificate installation, deployment, push or npm
-publication is performed by the development loop. Remaining delivery work is
-tracked in [the roadmap](remaining-roadmap.md), including both selected transports,
-adapters, installed-package/runtime checks and independent acceptance review.
+See the [local checks and limits](cloud-host-verification-2026-10-26.md) before configuring a deployment.

@@ -114,6 +114,7 @@ test('a rejected legacy reconciliation survives a real reset lock and restores t
     createdAt: config.createdAt, residentBudget: 9, minimumConfidence: 0.2, minimumProcedureEvidence: 2,
   };
   await publishConfig(clone, JSON.stringify(legacy));
+  await mkdir(join(vault.git.gitDir, 'hooks'), { recursive: true });
   const hook = join(vault.git.gitDir, 'hooks', 'pre-commit');
   const marker = join(vault.git.gitDir, 'pre-commit-rejected');
   await writeFile(hook, '#!/bin/sh\nprintf rejected > "$GIT_DIR/pre-commit-rejected"\nexit 1\n');

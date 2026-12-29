@@ -3,6 +3,7 @@ import fsPromises, { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/pro
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { AgentMemoryError } from '../src/errors.js';
 import { LlmClient } from '../src/llm.js';
 import { serializeMarkdown } from '../src/markdown.js';
 import { cancellationError, operationSignal } from '../src/operation.js';
@@ -41,6 +42,56 @@ async function call(handle: WebHandle, operation: string, data: unknown = {}, ex
   }, body: JSON.stringify(data) });
   return { status: response.status, body: await response.json() as { result: any; error?: { code: string } } };
 }
+
+test('Web impact graph traverses cycles and selects authorized time slices without page text', async t => {
+  const example = await datedFixture(t);
+  const { vault, llm, versions } = example;
+  const handle = await startWebServer(vault.root, { llm, masterKey: '85'.repeat(32) });
+  example.cleanup.push(() => handle.stop());
+  const head = await vault.git.run(['rev-parse','HEAD']);
+  const current = await call(handle, 'wiki-graph', { key: datedKey });
+  assert.equal(current.status, 200);
+  const graph = current.body.result;
+  assert.equal(graph.timeline.length, 2);
+  assert.equal(graph.timeline[0].commit, versions[0]!.commit);
+  assert.equal(graph.nodes[0].revision, 2);
+  assert.equal(graph.nodes[0].impact, null);
+  assert.ok(graph.nodes.some((n: { impact: number }) => n.impact === 1));
+  assert.doesNotMatch(JSON.stringify(graph), /DATED_WIKI_|evidence\//);
+  for (const selector of [{ at: example.input.at }, { commit: graph.timeline[0].commit }]) {
+    const response = await call(handle, 'wiki-graph', { key: datedKey, ...selector });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.result.mode, 'historical-support');
+    assert.equal(response.body.result.nodes[0].revision, 1);
+    assert.equal(response.body.result.commit, versions[0]!.commit);
+  }
+  assert.notEqual((await call(handle, 'wiki-graph', { key: datedKey, at: example.input.at, commit: head })).status, 200);
+  assert.equal(await vault.git.run(['rev-parse','HEAD']), head);
+});
+
+test('graph omits denied timeline entries and refuses a page expiring during Git inspection', async t => {
+  const { vault, input } = await fixture(t);
+  const original = vault.wikiSnapshotWithValidation.bind(vault);
+  const hook = t.mock.method(vault, 'wikiSnapshotWithValidation', async (options: Parameters<typeof original>[0]) => {
+    if (options.commit === input.fromCommit) throw new AgentMemoryError('AUTHORIZATION_DENIED', 'denied');
+    return original(options);
+  });
+  const graph = await vault.wikiGraph({ key: input.pageKey });
+  assert.ok(graph.mode === 'current' && graph.timeline.length === 1);
+  assert.ok(!JSON.stringify(graph).includes(input.fromCommit));
+  hook.mock.restore();
+  const page = await vault.get(wikiPageId(input.pageKey)), deadline = Date.now() + 60000;
+  page.meta.expiresAt = new Date(deadline).toISOString();
+  await writeFile(join(vault.root, page.path), serializeMarkdown(page.meta, page.body));
+  await vault.git.commit('deadline', vault.principal);
+  const run = vault.git.run.bind(vault.git);
+  t.mock.method(vault.git, 'run', async (...args: Parameters<typeof run>) => {
+    const result = await run(...args);
+    if (args[0][0] === 'log') t.mock.method(Date, 'now', () => deadline + 1);
+    return result;
+  });
+  await assert.rejects(vault.wikiGraph({ key: input.pageKey }), /availability changed/);
+});
 
 test('Web dated comparison: resolve once, pin the real hash for preparation and approve separately without rewriting sources',async t=>{
   const example=await datedFixture(t),{vault,llm,versions}=example,handle=await startWebServer(vault.root,{llm,masterKey:'85'.repeat(32)});example.cleanup.push(()=>handle.stop());

@@ -7,10 +7,13 @@ import { MaintenanceService } from './maintenance.js';
 import { authorize, localAdminPrincipal, principalFromEnv, type Principal } from './policy.js';
 import { memoryKinds, scopes, sensitivities, type Actor, type MemoryKind, type Scope, type Sensitivity } from './types.js';
 import { MemoryVault } from './vault.js';
+import { startDemo } from './demo.js';
 import { startWebServer } from './web.js';
 
 import { VERSION } from './version.js';
 import { runIntegrationSetup } from './integration-cli.js';
+import { migrateAgentFile, obsidianNote } from './note-exchange.js';
+import { syncSources, watchSources } from './source-sync.js';
 import { applyDirectoryImport, previewDirectoryImport, readDirectoryImportPlan, readImportPreview, serializeDirectoryImportPlan } from './directory-import.js';
 import { withOperation } from './operation.js';
 import { applyWebImport, previewWebImport, readWebImportPlan, serializeWebImportPlan } from './web-import.js';
@@ -38,6 +41,22 @@ async function main(): Promise<void> {
   }
   if (parsed.command === 'version' || parsed.command === '--version' || parsed.command === '-V' || parsed.flags.has('version')) {
     print({ version: VERSION });
+    return;
+  }
+  if (parsed.command === 'demo') {
+    if (parsed.positionals.length || [...parsed.flags.keys()].some(key => key !== 'port')) throw new Error('Demo accepts only --port');
+    let stop!: () => void;
+    const stopped = new Promise<void>(done => { stop = done; });
+    // npx can forward an interrupt the terminal has already delivered. Keep
+    // handling it until the temporary vault has been removed.
+    process.on('SIGTERM', stop); process.on('SIGINT', stop);
+    try {
+      const handle = await startDemo(numberFlag(parsed, 'port', 0));
+      try {
+        print({ status: 'demo', url: handle.url, token: handle.token, notice: 'Offline synthetic demo. Use sample data only. Stop to erase.' });
+        await stopped;
+      } finally { await handle.stop(); }
+    } finally { process.off('SIGTERM', stop); process.off('SIGINT', stop); }
     return;
   }
   const root = resolve(flagString(parsed, 'root') ?? process.cwd());
@@ -68,6 +87,21 @@ async function main(): Promise<void> {
       } else throw new Error('Memory action must be at or validity');
       return;
     }
+    case 'obsidian':
+    case 'migrate-agent': {
+      const file = requiredFlag(parsed, 'file');
+      const approval = parsed.flags.has('approval') ? requiredFlag(parsed, 'approval') : undefined;
+      if (parsed.command === 'migrate-agent') {
+        for (const flag of ['scope', 'sensitivity']) if (parsed.flags.has(flag)) requiredFlag(parsed, flag);
+        print(await migrateAgentFile(vault, { file, approval, scope: enumFlag(parsed, 'scope', scopes, 'user'),
+          sensitivity: enumFlag(parsed, 'sensitivity', sensitivities, 'internal') }));
+      } else {
+        const action = requiredPositional(parsed, 0, 'export or return');
+        if (action !== 'export' && action !== 'return') throw new Error('Expected export or return');
+        print(await obsidianNote(vault, { action, key: requiredPositional(parsed, 1, 'Wiki key'), file, approval }));
+      }
+      return;
+    }
     case 'import': {
       const controller = new AbortController();
       const stop = () => controller.abort();
@@ -76,7 +110,16 @@ async function main(): Promise<void> {
       try {
         await withOperation(controller.signal, async () => {
           const action = requiredPositional(parsed, 0, 'preview or apply');
-          if (action === 'preview') {
+          if (action === 'sync' || action === 'watch') {
+            const directory = requiredPositional(parsed, 1, 'source directory');
+            for (const name of ['git','confirm']) {
+              if (parsed.flags.has(name) && ![true,'true','false','1','0'].includes(parsed.flags.get(name)!)) throw new Error('Invalid --' + name);
+            }
+            const options = { git: flagBoolean(parsed, 'git'), confirm: flagBoolean(parsed, 'confirm'),
+              scope: enumFlag(parsed, 'scope', scopes, 'project'), sensitivity: enumFlag(parsed, 'sensitivity', sensitivities, 'internal') };
+            if (action === 'watch') await watchSources(vault, directory, options, numberFlag(parsed, 'interval-ms', 30000), print);
+            else print(await syncSources(vault, directory, options));
+          } else if (action === 'preview') {
             process.stdout.write(serializeDirectoryImportPlan(await previewDirectoryImport(requiredPositional(parsed, 1, 'source directory'))));
           } else if (action === 'apply') {
             const plan = await readDirectoryImportPlan(requiredFlag(parsed, 'plan'));
@@ -133,12 +176,14 @@ async function main(): Promise<void> {
       const action = parsed.positionals[0] ?? 'preview';
       if (!['preview', 'apply', 'verify', 'remove'].includes(action)) throw new Error('Setup action must be preview, apply, verify, or remove');
       const client = flagString(parsed, 'client') ?? 'claude-code';
-      if (client !== 'claude-code') throw new Error('Only the claude-code project configuration is supported');
+      if (client !== 'claude-code' && client !== 'cursor' && client !== 'openclaw' && client !== 'codex') throw new Error('Supported clients: claude-code, cursor, openclaw, codex');
+      if (client === 'openclaw') requiredFlag(parsed, 'config');
+      const defaultConfig = { cursor: '.cursor/mcp.json', codex: '.codex/config.toml', 'claude-code': '.mcp.json', openclaw: 'openclaw.json' }[client];
       const permissions = flagString(parsed, 'permissions') ?? 'read';
       if (permissions !== 'read' && permissions !== 'read,write') throw new Error('Setup permissions must be read or read,write');
       const expectedRevision = flagString(parsed, 'expected-revision');
       print(await runIntegrationSetup(action as 'preview' | 'apply' | 'verify' | 'remove', {
-        client, configPath: resolve(flagString(parsed, 'config') ?? '.mcp.json'), vaultRoot: root, permissions,
+        client, configPath: resolve(flagString(parsed, 'config') ?? defaultConfig), vaultRoot: root, permissions,
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
       }));
       return;
@@ -216,9 +261,33 @@ async function main(): Promise<void> {
     case 'explain':
       print(await vault.explain(requiredText(parsed.positionals.join(' '), 'A search query is required'), searchOptions(parsed)));
       return;
+    case 'profile':
+    case 'suggestions':
+      print(await vault.learningView(parsed.command, { offset: numberFlag(parsed, 'offset', 0), limit: numberFlag(parsed, 'limit', 30),
+        includeSensitive: flagBoolean(parsed, 'include-sensitive'), includeSecret: flagBoolean(parsed, 'include-secret') }));
+      return;
+    case 'feedback': {
+      const outcome = requiredPositional(parsed, 1, 'helpful or harmful');
+      if (outcome !== 'helpful' && outcome !== 'harmful') throw new Error('Expected helpful or harmful');
+      print(await vault.recordFeedback(requiredPositional(parsed, 0, 'memory ID'), numberFlag(parsed, 'expected-revision', NaN), outcome));
+      return;
+    }
+    case 'impact':
+      print(await vault.wikiGraph({ key: requiredPositional(parsed, 0, 'Wiki page key'),
+        ...(parsed.flags.has('at') ? { at: requiredFlag(parsed, 'at') } : {}) }));
+      return;
+    case 'debug-recall': {
+      const { limit, includeSensitive, includeSecret, semantic } = searchOptions(parsed);
+      const { maxCharacters, maxTokens, residentShare } = contextBudget(parsed);
+      const file = parsed.flags.has('receipt') ? requiredFlag(parsed, 'receipt') : undefined;
+      print(await vault.debugRecall(requiredText(parsed.positionals.join(' '), 'A recall query is required'),
+        { limit, includeSensitive, includeSecret, semantic, maxCharacters, maxTokens, residentShare, adaptive: flagBoolean(parsed, 'adaptive') },
+        file ? await readImportPreview(file) : undefined));
+      return;
+    }
     case 'recall':
       print(await vault.recall(requiredText(parsed.positionals.join(' '), 'A recall query is required'), {
-        ...searchOptions(parsed), ...contextBudget(parsed),
+        ...searchOptions(parsed), ...contextBudget(parsed), adaptive: flagBoolean(parsed, 'adaptive'),
       }));
       return;
     case 'context': {
@@ -256,8 +325,8 @@ async function main(): Promise<void> {
     case 'experience': {
       const args = parsed;
       const action = args.positionals[0];
-      if (!['capture', 'prepare', 'export'].includes(action ?? '')) {
-        throw new Error('Experience actions: capture, prepare, export. Validation requires a trusted host callback through the library; no executable/module path is accepted.');
+      if (!['capture', 'prepare', 'learn', 'export'].includes(action ?? '')) {
+        throw new Error('Experience actions: capture, prepare, learn, export. Validation requires a trusted host callback through the library; no executable/module path is accepted.');
       }
       authorize(vault.principal, action === 'export' ? 'review' : 'write');
       await vault.config();
@@ -283,7 +352,8 @@ async function main(): Promise<void> {
               }));
             } else {
               if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Experience proposal input must be an object');
-              print(await vault.experiencePrepare({ ...value, ...selection } as never));
+              const input = { ...value, ...selection } as never;
+              print(action === 'learn' ? await vault.experienceLearn(input) : await vault.experiencePrepare(input));
             }
           }
         });
@@ -293,6 +363,12 @@ async function main(): Promise<void> {
     case 'wiki':
       await wikiCommand(vault, parsed);
       return;
+    case 'branch': {
+      const file = requiredFlag(parsed, 'file');
+      if (file === '-') throw new Error('Branch actions require a local JSON file');
+      print(await vault.memoryBranch(await readImportPreview(file)));
+      return;
+    }
     case 'maintenance':
       print(await new MaintenanceService(vault).runOnce());
       return;
@@ -649,14 +725,27 @@ async function remoteCommand(vault: MemoryVault, args: ParsedArgs): Promise<void
 }
 
 async function serve(vault: MemoryVault, args: ParsedArgs): Promise<void> {
-  const service = new MaintenanceService(vault);
-  const handle = await service.start({ host: flagString(args, 'host') ?? '127.0.0.1', port: numberFlag(args, 'port', 0) });
-  print({ status: 'serving', host: handle.host, port: handle.port });
-  await new Promise<void>((resolveStop) => {
-    const stop = () => { void handle.stop().finally(resolveStop); };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
-  });
+  const service = new MaintenanceService(vault, flagBoolean(args, 'suggestions')
+    ? notice => print({ status: 'suggestions', ...notice }) : undefined);
+  // The first maintenance cycle owns the lease before the server is ready.
+  // Keep handling signals until stop() has drained that cycle and released it.
+  let stop!: () => void;
+  const interrupted = new Promise<void>(resolve => { stop = () => resolve(); });
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  try {
+    const handle = await Promise.race([
+      service.start({ host: flagString(args, 'host') ?? '127.0.0.1', port: numberFlag(args, 'port', 0) }),
+      interrupted,
+    ]);
+    if (handle) {
+      print({ status: 'serving', host: handle.host, port: handle.port });
+      await interrupted;
+    }
+  } finally {
+    try { await service.stop(); }
+    finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
+  }
 }
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -796,7 +885,7 @@ function help(): string {
 Usage:
   amem init [path] [--name NAME]
   amem config [migrate] | policy | version
-  amem setup [preview|apply|verify|remove] [--client claude-code] [--config .mcp.json] --root VAULT
+  amem setup [preview|apply|verify|remove] [--client claude-code|cursor|openclaw|codex] [--config PATH] --root VAULT
     apply/remove require --expected-revision HASH; --permissions read,write is explicit opt-in
   amem capture <text|-> [--extract] [--scope SCOPE] [--sensitivity LEVEL]
   amem extract <evidence-id>
@@ -805,8 +894,15 @@ Usage:
   amem forget <memory-id|key> --reason TEXT
   amem erase <memory-id|key> --reason TEXT
   amem search <query> [--semantic] [--include-sensitive] [--include-secret]
-  amem recall <query> [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
+  amem profile | suggestions [--offset N] [--limit N]
+  amem feedback <memory-id> helpful|harmful --expected-revision N
+  amem impact <page-key> [--at ISO_TIMESTAMP]
+  amem debug-recall <query> [--receipt FILE] [--adaptive] [--limit N] [--max-chars N]
+  amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
   amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
+  amem obsidian export|return <page-key> --file NOTE.md [--approval DIGEST]
+  amem migrate-agent --file FILE [--scope user] [--sensitivity internal] [--approval DIGEST]
+  amem import sync|watch <directory> [--git] [--confirm] [--interval-ms 30000]
   amem import preview <directory> > import-plan.json
   amem import apply --plan import-plan.json [--scope project] [--sensitivity internal] [--progress]
   amem import web-preview <https-url...> [--timeout-ms 10000] > web-plan.json
@@ -819,11 +915,13 @@ Usage:
   amem import pdf-page <evidence-id> --page 1 --output <new-file.png>
   amem source timeline <source-uri> [--from ISO] [--to ISO] [--offset N] [--limit N]
   amem experience capture --file TRACE.json [--scope project] [--sensitivity internal]
+  amem experience learn --file LESSON.json [--include-sensitive] [--include-secret]
   amem experience prepare --file PROPOSAL.json [--include-sensitive] [--include-secret]
   amem experience export <validation-evidence-id> --confirm [--include-sensitive] [--include-secret]
     Validation requires a trusted host library callback; export returns files as JSON, never installs or executes.
   amem memory at <ISO> [--key KEY] [--include-unknown] [--offset N] [--limit N]
   amem memory validity <memory-id> --from ISO|unknown --until ISO|unknown --expected-revision N --confirm
+  amem branch --file ACTION.json
   amem doctor | recover | reindex [--semantic] | maintenance
   amem remote set <url> [--name origin] [--branch main] [--push]
   amem remote status | remote sync [--push] | remote remove
@@ -852,7 +950,8 @@ Usage:
   amem wiki file --file <query-result.json|-> --title TEXT [--page-type query|comparison] [--apply]
   amem wiki lint [--semantic] [--max-pages N]
   amem wiki revoke <page-key> --reason TEXT
-  amem serve [--host 127.0.0.1] [--port 0]
+  amem serve [--host 127.0.0.1] [--port 0] [--suggestions]
+  amem demo [--port 0]
   amem web [--port 0] --root PATH
   amem cloud credentials
   amem cloud account-template --id ACCOUNT --broker-root VAULT --sources-config FILE --token-sha256 HASH [--scopes project] [--max-sensitivity internal]

@@ -1,6 +1,6 @@
 # Bounded context and document sources
 
-These features are available in the development source, not yet in the published npm release. No model call is needed for context packing, importing evidence or inspecting source versions.
+No model call is needed for context packing, importing evidence or inspecting source versions.
 
 ## Context budgets
 
@@ -56,8 +56,8 @@ Changing and reimporting a document appends evidence under the same source URI. 
 
 Dates require ISO timestamps with an explicit timezone and at most three fractional-second digits (millisecond precision). They filter **recorded time** only; these operations do not answer what was factually valid at a past date, reconstruct old Wiki revisions, reverse revocation, restore erased keys, or claim that a newer document is true. Current permissions and transitive source/lifecycle checks apply to every returned reference and count.
 
-## Remaining roadmap
+## Related workflows
 
-This increment does not complete the entire second/third roadmap phase. Separate development-source increments add [explicit public HTTPS imports](public-web-import.md), [durable local compilation jobs](wiki-jobs.md), [explicit ordinary-memory effective intervals and dated retained-record views](effective-time.md), [preview-first local text-layer PDF imports](pdf-import.md), [local committed Wiki revision views with current access checks](wiki-revision-views.md) and [same-vault human-reviewed historical/current merges](manual-wiki-merge.md), not general crawling or automatic approval. PDF OCR/visual reconstruction, as-known-at date reconstruction, fixed-version cross-account shared vaults, cross-branch/private-vault import and merge, and validated experience/skill export still need separate implementation and verification. Local revision/merge workflows do not establish team access or historical truth. Nothing here enables unattended scraping, deployment, push or npm publication.
+Use [public HTTPS imports](public-web-import.md), [local PDFs](pdf-import.md) or [selected-page OCR](local-pdf-processing.md) for additional evidence. Submit [compilation jobs](wiki-jobs.md) separately and review the results before applying them.
 
-[Recorded-time Wiki selection](dated-wiki-views.md) additionally resolves a local commit from an explicit date using current first-parent Git committer timestamps. It is a version-navigation convenience, not the remaining as-known-at reconstruction or a historical model answer.
+[Fact-effective time](effective-time.md), [Git revision dates](dated-wiki-views.md) and [observed availability](knowledge-availability.md) answer different questions. A commit date alone cannot establish when a fact was true or what an agent knew.

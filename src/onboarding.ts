@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -9,20 +11,21 @@ import { sha256, withFileLock } from './utils.js';
 import { MemoryVault } from './vault.js';
 
 export interface ClientSetupOptions {
-  client: 'claude-code';
+  client: 'claude-code' | 'cursor' | 'openclaw' | 'codex';
   configPath: string;
   vaultRoot: string;
   permissions?: 'read' | 'read,write';
 }
 export interface ClientSetupEntry {
-  type: 'stdio';
+  type?: 'stdio';
+  transport?: 'stdio';
   command: string;
   args: string[];
   env: Record<string, string>;
 }
 export interface ClientSetupPlan {
   version: 1;
-  client: 'claude-code';
+  client: ClientSetupOptions['client'];
   configPath: string;
   vaultRoot: string;
   expectedRevision: string;
@@ -33,6 +36,7 @@ export interface ClientSetupPlan {
   instructions: string[];
 }
 interface SetupState {
+  createdContainer?: 'mcp' | 'servers';
   version: 1;
   configPath: string;
   vaultRoot: string;
@@ -46,18 +50,23 @@ const MISSING = 'missing';
 export async function previewClientSetup(options: ClientSetupOptions): Promise<ClientSetupPlan> {
   const normalized = normalize(options);
   const config = await new MemoryVault(normalized.vaultRoot).config();
-  const current = await readConfig(normalized.configPath);
-  const entry = makeEntry(normalized.vaultRoot, config.tenantId, normalized.permissions);
-  const existing = servers(current.json).memobranch;
+  const current = await readConfig(normalized.configPath, normalized.client);
+  const entry = makeEntry(normalized.vaultRoot, config.tenantId, normalized.permissions, normalized.client);
+  const existing = servers(current.json, normalized.client).memobranch;
   if (existing !== undefined && !same(existing, entry)) fail('A different memobranch server already exists; it will not be overwritten');
   return {
-    version: 1, client: 'claude-code', configPath: normalized.configPath, vaultRoot: normalized.vaultRoot,
+    version: 1, client: normalized.client, configPath: normalized.configPath, vaultRoot: normalized.vaultRoot,
     expectedRevision: current.revision, entryName: 'memobranch', entry, change: existing === undefined ? 'add' : 'unchanged',
     diagnostics: { vaultReady: true, tenantBound: true, modelConfigured: Boolean(process.env.AMEM_LLM_API_KEY || process.env.OPENAI_API_KEY), automaticMemory: false },
     instructions: [
       'Apply explicitly with the displayed expected revision. Existing configuration is backed up before a change.',
-      'Claude Code may request project trust and approval for this MCP server. Then inspect /mcp or claude mcp get memobranch.',
-      'This installs MCP tools. Automatic prompt recall and completed-turn capture are available only in the opt-in Harness integration.',
+      {
+        cursor: 'Review the project MCP server in Cursor settings and approve it only for trusted projects.',
+        codex: 'Review the project configuration and trust settings in Codex before use.',
+        openclaw: 'Review the server in OpenClaw Settings → MCP. Gateway tool policies still apply.',
+        'claude-code': 'Claude Code may request project trust and approval for this MCP server. Then inspect /mcp or claude mcp get memobranch.',
+      }[normalized.client],
+      'This installs MCP tools. Automatic memory requires separate opt-in configuration.',
       'Model credentials and encryption keys remain in the launching environment and are never copied into this configuration.',
     ],
   };
@@ -74,7 +83,7 @@ export async function applyClientSetup(plan: ClientSetupPlan): Promise<{ applied
     const currentPlan = await previewClientSetup(options);
     if (currentPlan.expectedRevision !== plan.expectedRevision) fail('Client configuration changed; create and review a new preview');
     if (!same(currentPlan.entry, plan.entry)) fail('Setup entry no longer matches the reviewed vault identity');
-    const current = await readConfig(options.configPath);
+    const current = await readConfig(options.configPath, options.client);
     const statePath = `${options.configPath}.memobranch-state.json`;
     const state = await readState(statePath);
     if (currentPlan.change === 'unchanged') {
@@ -82,14 +91,20 @@ export async function applyClientSetup(plan: ClientSetupPlan): Promise<{ applied
       return { applied: false, revision: current.revision, backupPath: state?.backupPath ?? null, statePath };
     }
     if (state) fail('An existing setup ownership record needs inspection before a new installation');
-    const next = { ...current.json, mcpServers: { ...servers(current.json), memobranch: currentPlan.entry } };
-    const nextText = renderClientConfig(next);
+    if (current.revision !== plan.expectedRevision) fail('Client configuration changed; review again');
+    const next = withServers(current.json, options.client, { ...servers(current.json, options.client), memobranch: currentPlan.entry });
+    const nextText = options.client === 'codex'
+      ? editCodex(current.text ?? '', currentPlan.entry, false) : renderClientConfig(next);
     const backupPath = current.text === null ? null : `${options.configPath}.memobranch-backup-${randomUUID()}`;
     if (backupPath) await writeFile(backupPath, current.text!, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     // The backup/state files carry only this explicitly selected installation.
     // A crash before ownership is recorded leaves the client entry untouched by remove.
     await replaceChecked(options.configPath, current.revision, nextText);
-    await atomicPrivateWrite(statePath, `${JSON.stringify({ version: 1, configPath: options.configPath, vaultRoot: options.vaultRoot, entry: currentPlan.entry, backupPath } satisfies SetupState, null, 2)}\n`);
+    const ownership: SetupState = { version: 1, configPath: options.configPath, vaultRoot: options.vaultRoot, entry: currentPlan.entry, backupPath };
+    if (options.client === 'openclaw' && clawConfig(current.json).servers === undefined) {
+      ownership.createdContainer = current.json.mcp === undefined ? 'mcp' : 'servers';
+    }
+    await atomicPrivateWrite(statePath, `${JSON.stringify(ownership, null, 2)}\n`);
     return { applied: true, revision: sha256(nextText), backupPath, statePath };
   });
 }
@@ -99,20 +114,27 @@ export async function removeClientSetup(options: ClientSetupOptions & { expected
   const statePath = `${normalized.configPath}.memobranch-state.json`;
   // An absent owner record is a read-only no-op; it must not create directories.
   const originalState = await readState(statePath);
-  if (!originalState) return { removed: false, revision: (await readConfig(normalized.configPath)).revision, backupPath: null };
+  if (!originalState) return { removed: false, revision: await revisionOf(normalized.configPath), backupPath: null };
   if (!options.expectedRevision) fail('Review the current client configuration and pass its --expected-revision before removal');
   return withFileLock(`${normalized.configPath}.memobranch.lock`, async () => {
     const state = await readState(statePath);
-    if (!state) return { removed: false, revision: (await readConfig(normalized.configPath)).revision, backupPath: null };
-    if (state.configPath !== normalized.configPath || state.vaultRoot !== normalized.vaultRoot) fail('Setup ownership does not match this client and vault');
-    const current = await readConfig(normalized.configPath);
+    if (!state) return { removed: false, revision: await revisionOf(normalized.configPath), backupPath: null };
+    if (state.configPath !== normalized.configPath || state.vaultRoot !== normalized.vaultRoot
+        || state.entry.env?.AMEM_ACTOR_ID !== normalized.client) fail('Setup ownership does not match this client and vault');
+    const current = await readConfig(normalized.configPath, normalized.client);
     if (current.revision !== options.expectedRevision) fail('Client configuration changed; review it again before removal');
-    const currentServers = servers(current.json);
+    const currentServers = servers(current.json, normalized.client);
     if (!same(currentServers.memobranch, state.entry)) fail('The installed server was changed; removal requires manual inspection');
     const nextServers = { ...currentServers };
     delete nextServers.memobranch;
-    const next = { ...current.json, mcpServers: nextServers };
-    const text = renderClientConfig(next);
+    const next: Record<string, unknown> = withServers(current.json, normalized.client, nextServers);
+    if (normalized.client === 'openclaw' && state.createdContainer && !Object.keys(nextServers).length) {
+      const mcp = clawConfig(next);
+      delete mcp.servers;
+      if (state.createdContainer === 'mcp' && !Object.keys(mcp).length) delete next.mcp;
+    }
+    const text = normalized.client === 'codex'
+      ? editCodex(current.text ?? '', state.entry, true) : renderClientConfig(next);
     await replaceChecked(normalized.configPath, current.revision, text);
     await rm(statePath);
     return { removed: true, revision: sha256(text), backupPath: state.backupPath };
@@ -130,32 +152,71 @@ export async function verifyClientSetup(options: ClientSetupOptions): Promise<{ 
 }
 
 function normalize(options: ClientSetupOptions): Required<ClientSetupOptions> {
-  if (options.client !== 'claude-code') fail('Supported client: claude-code');
+  if (!['claude-code', 'cursor', 'openclaw', 'codex'].includes(options.client)) fail('Supported clients: claude-code, cursor, openclaw, codex');
   if (!options.configPath?.trim() || !options.vaultRoot?.trim()) fail('An explicit client config file and vault root are required');
   const permissions = options.permissions ?? 'read';
   if (permissions !== 'read' && permissions !== 'read,write') fail('Setup permissions must be read or read,write');
-  return { client: 'claude-code', configPath: resolve(options.configPath), vaultRoot: resolve(options.vaultRoot), permissions };
+  return { client: options.client, configPath: resolve(options.configPath), vaultRoot: resolve(options.vaultRoot), permissions };
 }
 
-function makeEntry(vaultRoot: string, tenantId: string, permissions: string): ClientSetupEntry {
+function makeEntry(vaultRoot: string, tenantId: string, permissions: string, client: ClientSetupOptions['client']): ClientSetupEntry {
   return {
-    type: 'stdio', command: process.execPath,
+    ...(client === 'openclaw' ? { transport: 'stdio' as const } : { type: 'stdio' as const }), command: process.execPath,
     args: [fileURLToPath(new URL('../dist/mcp.js', import.meta.url)), vaultRoot],
     env: {
-      AMEM_VAULT: vaultRoot, AMEM_ACTOR_ID: 'claude-code', AMEM_ACTOR_NAME: 'Claude Code',
+      AMEM_VAULT: vaultRoot, AMEM_ACTOR_ID: client, AMEM_ACTOR_NAME: { codex: 'Codex', cursor: 'Cursor', openclaw: 'OpenClaw', 'claude-code': 'Claude Code' }[client],
       AMEM_TENANT_ID: tenantId, AMEM_PERMISSIONS: permissions,
       AMEM_ALLOWED_SCOPES: 'user,project,public', AMEM_MAX_SENSITIVITY: 'internal',
     },
   };
 }
 
-async function readConfig(path: string): Promise<{ text: string | null; json: Record<string, unknown>; revision: string }> {
+function codexConfig(text: string): Record<string, unknown> {
+  try { return parseToml(text); } catch { fail('Invalid Codex TOML configuration'); }
+}
+
+function editCodex(text: string, entry: ClientSetupEntry, remove: boolean): string {
+  const { command, args, env } = entry;
+  const block = '\n# MemoBranch managed server\n' +
+    stringifyToml({ mcp_servers: { memobranch: { command, args, env } } }) + '\n# End MemoBranch managed server\n';
+  const expected = codexConfig(text);
+  const map = expected.mcp_servers ??= Object.create(null);
+  if (!isObject(map)) fail('Invalid Codex server table');
+  let result: string;
+  if (remove) {
+    if (text.split(block).length !== 2) fail('Managed Codex block changed; inspect manually');
+    const offset = text.indexOf(block);
+    const before = text.slice(0, offset);
+    const after = text.slice(offset + block.length);
+    const needsSeparator = before && after && !before.endsWith('\n') && !/^\r?\n/.test(after);
+    result = before + (needsSeparator ? '\n' : '') + after;
+    delete map.memobranch;
+    if (!Object.keys(map).length && !Object.hasOwn(codexConfig(result), 'mcp_servers')) delete expected.mcp_servers;
+  } else {
+    result = text + block;
+    map.memobranch = Object.assign(Object.create(null), { command, args, env: Object.assign(Object.create(null), env) });
+  }
+  assertConfigOutputSize(result);
+  if (!isDeepStrictEqual(codexConfig(result), expected)) fail('Unexpected Codex settings change');
+  return result;
+}
+
+async function readConfig(path: string, client?: ClientSetupOptions['client']): Promise<{ text: string | null; json: Record<string, unknown>; revision: string }> {
   const text = await readRegular(path);
   if (text === null) return { text, json: {}, revision: MISSING };
+  if (client === 'codex') {
+    const map = codexConfig(text).mcp_servers ?? {};
+    if (!isObject(map)) fail('Invalid Codex server table');
+    const entry = map.memobranch;
+    if (entry !== undefined) {
+      if (!isObject(entry) || 'type' in entry) fail('Unexpected Codex server settings');
+      map.memobranch = { ...entry, type: 'stdio' };
+    }
+    return { text, json: { mcpServers: map }, revision: sha256(text) };
+  }
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { fail('Client configuration is not valid JSON'); }
   if (!isObject(parsed)) fail('Client configuration must be a JSON object');
-  servers(parsed);
   return { text, json: parsed, revision: sha256(text) };
 }
 
@@ -183,20 +244,38 @@ async function readState(path: string): Promise<SetupState | null> {
   return value as unknown as SetupState;
 }
 
-function servers(json: Record<string, unknown>): Record<string, unknown> {
-  const value = json.mcpServers;
+function clawConfig(json: Record<string, unknown>): Record<string, unknown> {
+  if ('$include' in json) fail('Review included OpenClaw settings manually');
+  if (json.mcp === undefined) return {};
+  if (!isObject(json.mcp) || '$include' in json.mcp) fail('Expected inline OpenClaw mcp settings');
+  return json.mcp;
+}
+
+function withServers(json: Record<string, unknown>, client: ClientSetupOptions['client'], entries: Record<string, unknown>) {
+  if (client === 'openclaw') return { ...json, mcp: { ...clawConfig(json), servers: entries } };
+  return { ...json, mcpServers: entries };
+}
+
+function servers(json: Record<string, unknown>, client: ClientSetupOptions['client']): Record<string, unknown> {
+  const value = client === 'openclaw' ? clawConfig(json).servers : json.mcpServers;
   if (value === undefined) return {};
-  if (!isObject(value)) fail('mcpServers must be a JSON object');
+  if (!isObject(value)) fail('MCP server settings must be a JSON object');
+  if (client === 'openclaw' && '$include' in value) fail('Review included OpenClaw servers manually');
   return value;
+}
+
+async function revisionOf(path: string): Promise<string> {
+  const text = await readRegular(path);
+  return text === null ? MISSING : sha256(text);
 }
 
 async function replaceChecked(path: string, expectedRevision: string, text: string): Promise<void> {
   assertConfigOutputSize(text);
-  if ((await readConfig(path)).revision !== expectedRevision) fail('Client configuration changed; create and review a new preview');
+  if (await revisionOf(path) !== expectedRevision) fail('Client configuration changed; create and review a new preview');
   const temporary = `${path}.memobranch-tmp-${randomUUID()}`;
   try {
     await writeFile(temporary, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    if ((await readConfig(path)).revision !== expectedRevision) fail('Client configuration changed while preparing the update');
+    if (await revisionOf(path) !== expectedRevision) fail('Client configuration changed while preparing the update');
     await rename(temporary, path);
   } finally { await rm(temporary, { force: true }); }
 }
