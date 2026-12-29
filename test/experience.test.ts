@@ -7,6 +7,8 @@ import { parseMarkdown } from '../src/markdown.js';
 import { MemoryVault, type CaptureOptions, type CaptureResult } from '../src/vault.js';
 import { assertTenant, localAdminPrincipal } from '../src/policy.js';
 import { withOperation } from '../src/operation.js';
+import { withFileLock } from '../src/utils.js';
+import { experienceDeadline } from './fixtures/experience-deadline.js';
 import { EncryptionManager, type EncryptedEnvelopeMeta } from '../src/encryption.js';
 import { asEvidenceDocument } from '../src/evidence.js';
 import { ExperienceEngine } from '../src/experience.js';
@@ -215,11 +217,14 @@ test('experience: source erasure during a callback cannot persist a report or ex
 
 test('experience: bounded deadline, caller cancellation and pre-cancellation stop validation without report writes', async t => {
   const { vault, plan } = await fixture(t); const head = await vault.git.run(['rev-parse', 'HEAD']);
-  let signal: AbortSignal | undefined;
-  await assert.rejects(vault.experienceValidate(plan, suite, async input => {
-    signal = input.signal; return new Promise(() => {});
-  }, { timeoutMs: 100 }), { code: 'OPERATION_CANCELLED' });
-  assert.equal(signal?.aborted, true);
+  // A real deadline can expire before validation has even reached the evaluator.
+  let calls = 0;
+  await withFileLock(join(vault.root, '.amem', 'write.lock'), async () => {
+    await assert.rejects(vault.experienceValidate(plan, suite, async input => {
+      calls++; return runner(input);
+    }, { timeoutMs: 100 }), { code: 'OPERATION_CANCELLED' });
+    assert.equal(calls, 0);
+  });
   const controller = new AbortController();
   await assert.rejects(vault.experienceValidate(plan, suite, async input => {
     controller.abort(); return runner(input);
@@ -262,18 +267,23 @@ test('experience: revoked review permission stops before the next evaluator call
   assert.equal(calls, 1); assert.equal(await vault.git.run(['rev-parse', 'HEAD']), head);
 });
 
-test('experience: a late evaluator inherits cancellation and cannot start a new vault write', async t => {
+test('experience: a late evaluator inherits cancellation and cannot start a new vault write', { timeout: 30_000 }, async t => {
   const { vault, plan } = await fixture(t); const head = await vault.git.run(['rev-parse', 'HEAD']);
-  let release!: () => void, finished!: () => void;
+  const deadline = experienceDeadline(t);
+  let release!: () => void, signal: AbortSignal | undefined;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  const done = new Promise<void>(resolve => { finished = resolve; });
+  let lateWrite: Promise<CaptureResult> | undefined;
   await assert.rejects(vault.experienceValidate(plan, suite, async input => {
-    await gate;
-    try { await assert.rejects(vault.capture({ content: 'Late callback must not persist' }), { code: 'OPERATION_CANCELLED' }); }
-    finally { finished(); }
+    signal = input.signal;
+    lateWrite = gate.then(() => vault.capture({ content: 'Late callback must not persist' }));
+    deadline.fire();
+    await lateWrite;
     return runner(input);
-  }, { timeoutMs: 100 }), { code: 'OPERATION_CANCELLED' });
-  release(); await done;
+  }, { timeoutMs: deadline.timeoutMs }), { code: 'OPERATION_CANCELLED' });
+  assert.equal(signal?.aborted, true);
+  assert.ok(lateWrite, 'evaluator must start before testing its late write');
+  release();
+  await assert.rejects(lateWrite, { code: 'OPERATION_CANCELLED' });
   assert.equal(await vault.git.run(['rev-parse', 'HEAD']), head);
 });
 
