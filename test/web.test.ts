@@ -87,6 +87,8 @@ test('usage dashboard restricts aggregate counts and excludes arbitrary metric n
   assert.doesNotMatch(JSON.stringify(usage.body), /private-meter-example|unrelated_private_counter/);
   const restricted = await start({ ...vault.principal, scopes: ['project'] });
   assert.equal((await call(restricted, 'usage')).status, 403);
+  const limitedClearance = await start({ ...vault.principal, maxSensitivity: 'internal' });
+  assert.equal((await call(limitedClearance, 'usage')).status, 403);
   const reader = await start({ ...vault.principal, permissions: ['read'], tenantId: (await vault.config()).tenantId });
   assert.equal((await call(reader, 'usage')).status, 403);
   await writeFile(vault.telemetry.metricsPath, '{broken');
