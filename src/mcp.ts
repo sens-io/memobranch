@@ -10,6 +10,7 @@ import { throwIfCancelled, withOperation } from './operation.js';
 import { authorize, canAccess, principalFromEnv } from './policy.js';
 import { memoryKinds, scopes, sensitivities } from './types.js';
 import { handoffAction, handoffReadAction } from './handoff.js';
+import { contextDetailSchema, expansionSchema } from './context-layers.js';
 import { projectFromEnv } from './git-project.js';
 import { MemoryVault } from './vault.js';
 import { wikiIntegrationToolSchema, wikiMergeToolSchema, wikiSnapshotToolSchema, wikiToolResult } from './wiki-tool.js';
@@ -166,11 +167,19 @@ function createServer(): McpServer {
     }, async (input, ctx) => executeWiki(ctx.mcpReq.signal, () => vault.handoff(input.request)));
   }
 
+  server.registerTool('memory_expand', {
+    title:'Expand an approved memory reference',
+    description:'Retrieve the complete record for a reference from this actor, vault and checkout. Rechecks access and current support.',
+    inputSchema:expansionSchema,
+    annotations:{ readOnlyHint:true,idempotentHint:true,destructiveHint:false },
+  }, async(input,ctx)=>executeWiki(ctx.mcpReq.signal,()=>vault.expand(input)));
+
   server.registerTool('memory_recall', {
     title: 'Recall approved memory and Wiki context',
-    description: 'Return whole approved records with current revisions, sources, and conditions. Oversized records are omitted, never cut mid-condition. Does not approve or write knowledge.',
+    description: 'Return approved records. Default full omits oversized records. Auto falls back to overview or index. Use memory_expand on references before using facts.',
     inputSchema: z.strictObject({ query: z.string().min(1).max(2_000), limit: z.number().int().min(1).max(50).default(8),
       maxCharacters: z.number().int().min(1).max(50_000).default(12_000),
+      detail:contextDetailSchema.optional(),
       maxTokens: z.number().int().min(1).max(100_000).optional(),
       includeSensitive: z.boolean().default(false), includeSecret: z.boolean().default(false), semantic: z.boolean().default(false) }),
     annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: false },
@@ -274,11 +283,12 @@ function createServer(): McpServer {
 
   server.registerTool('memory_context', {
     title: 'Build authorized context',
-    description: 'Return whole authorized resident and retrieved records within character and optional estimated-token budgets.',
+    description: 'Build approved context. Auto may return compact references. Expand before using facts, or choose full for complete records only.',
     inputSchema: z.strictObject({
       query: z.string().min(1).max(2_000),
       limit: z.number().int().min(1).max(50).default(8),
       maxCharacters: z.number().int().min(500).max(50_000).default(12_000),
+      detail:contextDetailSchema.optional(),
       maxTokens: z.number().int().min(1).max(100_000).optional(),
       residentShare: z.number().min(0).max(1).optional(),
       includeSensitive: z.boolean().default(false),

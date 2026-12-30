@@ -1,3 +1,4 @@
+import { currentDetail, type ContextDetail } from './context-layers.js';
 import { projectFromEnv } from './git-project.js';
 import { isAbsolute, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
@@ -31,6 +32,7 @@ export interface Config {
   defaultSearchLimit: number;
   defaultMaxContextCharacters: number;
   automaticMemory?: AutomaticMemoryMode;
+  automaticContextDetail?:ContextDetail;
   automaticMaxInputCharacters?: number;
   automaticMaxCaptureCharacters?: number;
   sharedWikiConfig?: string;
@@ -59,6 +61,7 @@ export const Config: Schema<Config> = Schema.object({
     .step(1)
     .description('Default maximum rendered context size.')
     .default(12_000),
+  automaticContextDetail: Schema.union(['full','auto','overview','index']).description('Use auto for compact references when full records exceed the budget.').default('full'),
   automaticMemory: Schema.union(['off', 'recall', 'recall-and-capture'])
     .description('Opt-in automatic approved memory/Wiki recall, optionally followed by pending evidence and episode capture. off performs neither.')
     .default('off'),
@@ -114,6 +117,7 @@ export function apply(ctx: Context, config: Config): void {
   registerExperienceTools(ctx, vault, principal, resolved);
   registerSharedWikiTools(ctx, vault, principal, resolved);
   registerAutomaticMemory(ctx, vault, principal, {
+    detail: resolved.automaticContextDetail ?? 'full',
     mode: resolved.automaticMemory ?? 'off', scope: resolved.defaultScope, sensitivity: resolved.defaultSensitivity,
     limit: resolved.defaultSearchLimit, maxContextCharacters: resolved.defaultMaxContextCharacters,
     maxInputCharacters: resolved.automaticMaxInputCharacters ?? 2_000,
@@ -555,21 +559,38 @@ function registerReadTools(ctx: Context, vault: MemoryVault, principal: Principa
     },
   }));
   registerTool(ctx, defineTool({
+    name: 'memory_expand',
+    description: 'Expand a compact reference. Check access, project, supporting records and revision before showing the whole record.',
+    parameters: {
+      reference:{type:'string',required:true,description:'The reference supplied by a context entry.'},
+      maxCharacters:{type:'integer',description:'Character budget from 1 to 50000.'},
+      maxTokens:{type:'integer',description:'Estimated token budget from 1 to 100000.'},
+      includeSensitive:{type:'boolean',description:'Explicitly request an authorized sensitive record.'},
+      includeSecret:{type:'boolean',description:'Explicitly request an authorized secret record.'},
+    },
+    output:jsonOutput,
+    async execute(args,exec) {
+      wikiArguments(args,['reference','maxCharacters','maxTokens','includeSensitive','includeSecret']);
+      return runJson(vault,exec.signal,()=>vault.expand({...args,maxCharacters:args.maxCharacters??config.defaultMaxContextCharacters}));
+    },
+  }));
+  registerTool(ctx, defineTool({
     name: 'memory_recall',
     description: 'Read approved ordinary memory and Wiki pages as complete records with source paths, revisions, conditions and uncertainty; no model call.',
     parameters: {
       query: { type: 'string', required: true, description: 'Current task or question.' },
       limit: { type: 'integer', description: 'Maximum matching records (1-50).' },
-      maxCharacters: { type: 'integer', description: 'Complete-record output character budget (500-50000).' },
+      detail:{type:'string',description:'full (default), auto, overview or index. Expand compact references before relying on facts.'},
+      maxCharacters: { type: 'integer', description: 'Output character budget (500-50000).' },
       maxTokens: { type: 'integer', description: 'Optional estimated token budget (1-100000), using conservative UTF-8 byte counting.' },
     },
     output: jsonOutput,
     async execute(args, exec) {
-      wikiArguments(args, ['query', 'limit', 'maxCharacters', 'maxTokens']);
+      wikiArguments(args, ['query', 'limit', 'maxCharacters', 'maxTokens','detail']);
       const query = boundedString(args.query, 'query', 2_000);
       const limit = boundedInteger(args.limit ?? config.defaultSearchLimit, 'limit', 1, 50);
       const maxCharacters = boundedInteger(args.maxCharacters ?? config.defaultMaxContextCharacters, 'maxCharacters', 500, 50_000);
-      return runJson(vault, exec.signal, () => vault.recall(query, { limit, maxCharacters,
+      return runJson(vault, exec.signal, () => vault.recall(query, { limit, maxCharacters, detail:currentDetail(args.detail),
         ...(args.maxTokens === undefined ? {} : { maxTokens: boundedInteger(args.maxTokens, 'maxTokens', 1, 100_000) }),
         includeSensitive: false, includeSecret: false, semantic: false }));
     },
@@ -595,6 +616,7 @@ function registerReadTools(ctx: Context, vault: MemoryVault, principal: Principa
     parameters: {
       query: { type: 'string', required: true, description: 'Current task or question.' },
       limit: { type: 'integer', description: 'Maximum retrieved records (1-50).' },
+      detail:{type:'string',description:'full (default), auto, overview or index. Use memory_expand to read a reference.'},
       maxCharacters: { type: 'integer', description: 'Maximum returned characters (500-50000).' },
       maxTokens: { type: 'integer', description: 'Optional conservative estimated token budget (1-100000).' },
       includeSensitive: { type: 'boolean', description: 'Request sensitive records when principal clearance permits.' },
@@ -607,7 +629,7 @@ function registerReadTools(ctx: Context, vault: MemoryVault, principal: Principa
       const limit = boundedInteger(args.limit ?? config.defaultSearchLimit, 'limit', 1, 50);
       const maxCharacters = boundedInteger(args.maxCharacters ?? config.defaultMaxContextCharacters, 'maxCharacters', 500, 50_000);
       return run(vault, exec.signal, () => vault.context(query, {
-        limit,
+        detail:currentDetail(args.detail),limit,
         maxCharacters,
         ...(args.maxTokens === undefined ? {} : { maxTokens: boundedInteger(args.maxTokens, 'maxTokens', 1, 100_000) }),
         includeSensitive: args.includeSensitive ?? false,
@@ -903,6 +925,7 @@ function resolveConfig(config: Config): Config {
     defaultSensitivity: oneOf(config.defaultSensitivity, sensitivities, 'defaultSensitivity'),
     defaultSearchLimit: boundedInteger(config.defaultSearchLimit, 'defaultSearchLimit', 1, 50),
     defaultMaxContextCharacters: boundedInteger(config.defaultMaxContextCharacters, 'defaultMaxContextCharacters', 500, 50_000),
+    automaticContextDetail:currentDetail(config.automaticContextDetail),
     automaticMemory: oneOf(config.automaticMemory ?? 'off', ['off', 'recall', 'recall-and-capture'] as const, 'automaticMemory'),
     automaticMaxInputCharacters: boundedInteger(config.automaticMaxInputCharacters ?? 2_000, 'automaticMaxInputCharacters', 100, 2_000),
     automaticMaxCaptureCharacters: boundedInteger(config.automaticMaxCaptureCharacters ?? 20_000, 'automaticMaxCaptureCharacters', 500, 100_000),

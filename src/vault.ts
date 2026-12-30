@@ -1,3 +1,4 @@
+import { activeNow, contextBlock, contextSummary, currentDetail, expansionSchema, recordOf, referenceFor, referenceId, unavailable as missingReference } from './context-layers.js';
 import { projectImpact } from './project-impact.js';
 import { checkMemory } from './project-check.js';
 import { handoff } from './handoff.js';
@@ -19,7 +20,7 @@ import { EncryptionManager, isEncryptedEnvelope, type EncryptedEnvelopeMeta } fr
 import { AgentMemoryError } from './errors.js';
 import { asEvidenceDocument, evidenceDigest, evidenceDigestVersion, pdfEvidenceDigest, processedPdfEvidenceDigest, wikiImportEvidenceDigest } from './evidence.js';
 import { assertPdfEvidence } from './pdf-evidence.js';
-import { assertFactValidity, effectiveTimestamp, factEffectiveAt, factValidityConditions, factValidityFields, type MemoriesAtOptions, type MemoryValidityUpdate } from './effective-time.js';
+import { assertFactValidity, effectiveTimestamp, factEffectiveAt, factValidityConditions, type MemoriesAtOptions, type MemoryValidityUpdate } from './effective-time.js';
 import { GitStore, validateRemote, type RemoteStatus } from './git-store.js';
 import { LlmClient } from './llm.js';
 import { extractMarkdownLinks, parseMarkdown, serializeMarkdown } from './markdown.js';
@@ -94,6 +95,7 @@ export interface ConsolidationResult {
 }
 
 export interface RecallResult {
+  diagnostic?: ReturnType<typeof contextSummary>;
   project?: ProjectReport;
   text: string;
   memories: SearchHit[];
@@ -530,7 +532,7 @@ export class MemoryVault {
     return { ...result.value, commit: result.commit };
   }
 
-  private async checkedProject(pages: ProjectPage[], options: SearchOptions, wiki = this.wikiEngine()) {
+  private async checkedProject(pages: ProjectPage[], options: SearchOptions, wiki = this.wikiEngine(), strict = false) {
     const targets = new Set(pages.map(p => p.meta.id));
     const checked = [...pages];
     if (pages.some(p => p.meta.type === 'wiki-page' && (p.meta.links.length || Object.keys(p.meta.dependencies).length))) {
@@ -549,7 +551,8 @@ export class MemoryVault {
     for (const path of unique(checked.flatMap(p => p.meta.evidence))) {
       evidence.set(path, await this.readDocument<EvidenceMeta>(path, 'read', options));
     }
-    const result = await projectChecks(this.project, checked, evidence);
+    const project = strict && this.project ? { ...this.project, mode:'enforce' as const } : this.project;
+    const result = await projectChecks(project, checked, evidence);
     result.report.checks = result.report.checks.filter(c => targets.has(c.id));
     return result;
   }
@@ -1443,6 +1446,30 @@ export class MemoryVault {
     return this.executeRecall(query, options);
   }
 
+  /** A compact reference never bypasses the live catalog, even under preview. */
+  async expand(input: unknown, tokenCounter?:ContextBudgetOptions['tokenCounter']) {
+    const parsed = expansionSchema.safeParse(input);
+    if (!parsed.success) throw new AgentMemoryError('VALIDATION_FAILED','Invalid memory reference or budget');
+    const { reference, includeSecret = false, includeSensitive = false, maxCharacters = 12_000, maxTokens } = parsed.data;
+    const id = referenceId(reference), selection = { includeSensitive, includeSecret };
+    const { result, doc } = await this.settledRead(async () => {
+      const config = await this.config();
+      const doc = (await this.wikiEngine().referencePages(selection)).find(item => item.meta.id === id && activeNow(item));
+      if (!doc) missingReference();
+      const checked = await this.checkedProject([doc],selection,undefined,true);
+      const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project };
+      if (checked?.blocked.has(id) || referenceFor(doc,binding) !== reference) missingReference();
+      const packed = packContext([contextBlock(doc,'retrieved',binding,'full')], {
+        maxCharacters: Math.min(maxCharacters,config.limits.maxContextCharacters),maxTokens,tokenCounter });
+      await checked?.project?.validate();
+      if (!activeNow(doc)) missingReference();
+      return { doc, result: { text: packed.text, budget:packed.budget, truncated:packed.truncated,
+        status:packed.text ? 'full' as const : 'budget' as const } };
+    });
+    if (!activeNow(doc)) missingReference();
+    return result;
+  }
+
   async projectImpact(input: unknown) {
     return projectImpact(this, this.wikiEngine(), this.wikiJobsEngine(), input, async () => ({
       pages: await this.wikiEngine().referencePages({}),
@@ -1478,7 +1505,8 @@ export class MemoryVault {
     return this.settledRead(async () => {
       const config = await this.config();
       const hits = await this.recallRecords(query, options.adaptive || this.project ? { ...options, limit: config.limits.maxResults } : options, wiki);
-      const checked = await this.checkedProject(hits.map(item => item.document), options, wiki);
+      const detail = currentDetail(options.detail);
+      const checked = await this.checkedProject(hits.map(item => item.document), options, wiki, detail!=='full');
       const records = checked ? hits.filter(item => !checked.blocked.has(item.record.id)) : hits;
       const baseline = decisions ? new Map(records.map(item => [item.record.id, item.hit.score])) : undefined;
       let limited: typeof records = [];
@@ -1495,9 +1523,10 @@ export class MemoryVault {
         limited = records.splice(Math.min(limit, config.limits.maxResults));
       } else if (this.project) limited = records.splice(Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
       candidates?.push(...records.map(item => item.record));
-      const packed = packContext(records.map(({ record }) => ({ id: record.id, section: 'retrieved', text: JSON.stringify(record) })),
+      const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project };
+      const packed = packContext(records.map(({ document }) => contextBlock(document,'retrieved',binding,detail)),
         { ...options, maxCharacters: Math.min(requested, config.limits.maxContextCharacters) });
-      const selected = new Set(packed.selected.map(block => block.id));
+      const selected = new Set(packed.selected.filter(block => !block.level || block.level==='full').map(block => block.id));
       if (decisions && baseline) {
         const omitted = new Map(packed.budget.omitted.map(item => [item.id, item.reason]));
         for (const [index, { hit, record }] of [...records, ...limited].entries()) {
@@ -1511,7 +1540,9 @@ export class MemoryVault {
           baseline: hit.score, score: hit.score, semantic: hit.semanticApplied === true, reason: 'project' });
       }
       await checked?.project?.validate();
+      if (records.some(item => !activeNow(item.document))) missingReference();
       return { text: packed.text, truncated: packed.truncated, budget: packed.budget, ...(checked && { project: checked.report }),
+        ...(packed.budget.levels && {diagnostic:contextSummary(packed.budget,checked?.report)}),
         memories: records.filter(item => selected.has(item.record.id) && item.ordinary).map(({ hit, record }) => ({ ...hit, snippet: record.body })),
         wikiPages: records.filter(item => selected.has(item.record.id) && !item.ordinary).map(item => item.record) };
     });
@@ -1531,13 +1562,7 @@ export class MemoryVault {
         const page = memories.get(hit.id) ?? pages.get(hit.id);
         if (!page) continue;
         const ordinary = page.meta.type === 'memory';
-        const record = { key: page.meta.key, id: page.meta.id, path: page.path, revision: page.meta.revision,
-          body: page.body, conditions: [...page.meta.conditions, ...(ordinary ? factValidityConditions(page.meta as MemoryMeta) : [])],
-          uncertainty: ordinary ? [] : [...(page.meta as WikiPageMeta).uncertainty], evidence: [...page.meta.evidence],
-          ...(ordinary ? factValidityFields(page.meta as MemoryMeta) : {}) };
-        // Keep an entire record, including conditions and citations, or omit it.
-        // JSON encoding also separates source text from the surrounding prompt.
-        records.push({ hit, ordinary, record, document: page });
+        records.push({ hit, ordinary, record:recordOf(page), document: page });
       }
       return records;
   }
@@ -1660,14 +1685,13 @@ export class MemoryVault {
       .filter((memory) => memory.meta.sensitivity !== 'secret' || options.includeSecret === true)
       .sort((a, b) => residentRank(a) - residentRank(b) || b.meta.confidence - a.meta.confidence || b.meta.updatedAt.localeCompare(a.meta.updatedAt));
     const docs = new Map([...residents, ...matches.map(item => item.document)].map(page => [page.meta.id, page]));
-    const checked = await this.checkedProject([...docs.values()], options);
+    const detail = currentDetail(options.detail);
+    const checked = await this.checkedProject([...docs.values()], options, undefined, detail!=='full');
     const residentMemories = residents.filter(page => !checked?.blocked.has(page.meta.id)).slice(0, config.residentBudget);
     const recalled = matches.filter(item => !checked?.blocked.has(item.record.id)).slice(0, Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
-    const blocks: ContextBlock[] = residentMemories.map(memory => ({ id: memory.meta.id, section: 'resident',
-      text: JSON.stringify({ key: memory.meta.key, id: memory.meta.id, path: memory.path, revision: memory.meta.revision,
-        body: memory.body, conditions: [...memory.meta.conditions, ...factValidityConditions(memory.meta)], uncertainty: [],
-        evidence: memory.meta.evidence, ...factValidityFields(memory.meta) }) }));
-    for (const { record } of recalled) blocks.push({ id: record.id, section: 'retrieved', text: JSON.stringify(record) });
+    const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project };
+    const blocks: ContextBlock[] = residentMemories.map(memory => contextBlock(memory,'resident',binding,detail));
+    for (const { document } of recalled) blocks.push(contextBlock(document,'retrieved',binding,detail));
     const identity = stableWikiJson(this.principal);
     const notice = explain && projectNotice(checked?.report);
     if (notice) blocks.unshift({ id: '@project', section: 'retrieved', text: notice });
@@ -1701,7 +1725,9 @@ export class MemoryVault {
       assertCurrentTime();
     };
     await checked?.project?.validate();
+    assertCurrentTime();
     return { result: { ...(checked && { project: checked.report }), text: packed.text, budget: packed.budget, truncated: packed.truncated,
+      ...(packed.budget.levels && {diagnostic:contextSummary(packed.budget,checked?.report)}),
       records: packed.selected.map(({ id, section }) => ({ id, section })) }, validate };
     });
   }
@@ -1711,6 +1737,7 @@ export class MemoryVault {
   }
 
   async answer(question: string, options: SearchOptions & ContextBudgetOptions = {}): Promise<string> {
+    if(currentDetail(options.detail)!=='full') throw new AgentMemoryError('VALIDATION_FAILED','Answer requires full approved records');
     const context = await this.prepareContext(question, options, true);
     const answer = await this.llm.answer(question, context.result.text, context.validate);
     await context.validate();

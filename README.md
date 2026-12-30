@@ -112,7 +112,7 @@ amem doctor --root ~/my-agent-memory --json
 
 | Goal | Guides |
 | --- | --- |
-| Continue a project (source branch) | [Check Git references](docs/project-memory.md) · [Private task handoffs](docs/handoff.md) · [Memory checks](docs/project-checks.md) · [Maintenance and saved questions](docs/project-inbox.md) |
+| Continue a project (source branch) | [Check Git references](docs/project-memory.md) · [Private task handoffs](docs/handoff.md) · [Memory checks](docs/project-checks.md) · [Maintenance and saved questions](docs/project-inbox.md) · [Context levels and client checks](docs/context-layers.md) |
 | Connect an agent | [Client setup and optional hooks](docs/integrations.md) · [Review and correction](docs/memory-adoption.md) · [Python adapter (source)](https://github.com/sens-io/memobranch/tree/main/python) |
 | Tune recall | [Context budgets and source history](docs/knowledge-workflows.md) · [Feedback and ranking](docs/adaptive-recall.md) · [Replay a recall decision](docs/recall-debug.md) |
 | Import sources | [Directory and Git sync](docs/source-sync.md) · [Public web](docs/public-web-import.md) · [PDF](docs/pdf-import.md) · [Optional OCR](docs/local-pdf-processing.md) · [Obsidian and chat migration](docs/note-exchange.md) |

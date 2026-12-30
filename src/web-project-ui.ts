@@ -56,10 +56,30 @@ async function projectView(){
   box.append(list);
  }
  const lookup=card('试读记忆','输入一个具体问题，检查 Agent 能收到哪些已批准的内容。');
- lookup.append(form([['query','项目问题']],'查看上下文',async(data,target)=>{
+ lookup.append(form([['query','项目问题'],['detail','返回层级','text','auto',['auto','full','overview','index']],
+   ['maxCharacters','字符预算','number','12000']],'查看上下文',async(data,target)=>{
   const result=await api('recall',data);
   if(epoch!==generation)return;
-  target.append(result.text?el('pre','',result.text):empty('没有适合当前项目和预算的记录。'));
+  const labels={compact:'已返回精简引用，请展开后核对正文。',budget:'当前预算放不下一条记录。请增加预算或选择 index。',project:'资料与当前版本不符，请先核对引用。','no-match':'没有匹配且可用的已批准记录。',full:'已返回完整记录。'};
+  const status=result.diagnostic?.status||(result.text?'full':result.truncated?'budget':'no-match');
+  target.append(el('p','muted',labels[status]+' · '+result.budget.characters+' / '+result.budget.maxCharacters+' 字符 · '+result.budget.omitted.filter(x=>x.reason==='budget').length+' 条超出预算'));
+  for(const line of result.text?result.text.split('\n\n'):[]){
+   const record=JSON.parse(line),row=el('section','project-item');
+   if(!record.reference){row.append(el('pre','',line));target.append(row);continue;}
+   row.append(el('strong','',record.topic||record.type),el('small','muted',' · '+record.scope+' · '+record.level));
+   if(record.conditions?.length)row.append(el('p','','适用条件'),textList(record.conditions,''));
+   if(record.uncertainty?.length)row.append(el('p','','未确认事项'),textList(record.uncertainty,''));
+   const detail=el('div');
+   row.append(button('展开完整记录',async e=>{
+    const btn=e.currentTarget;btn.disabled=true;
+    try{
+     const expanded=await api('expand',{reference:record.reference,maxCharacters:50000});
+     if(epoch===generation)detail.replaceChildren(expanded.text?el('pre','',expanded.text):empty('超过单次展开预算，请打开原记录核对。'));
+    }catch(e){if(epoch===generation)detail.replaceChildren(el('p','error',e.message));}
+    finally{btn.disabled=false;}
+   }),detail);
+   target.append(row);
+  }
   if(result.project)target.append(el('p','muted','本次核对 '+(result.project.commit||'未绑定').slice(0,12)+' · 发现 '+result.project.checks.filter(c=>c.status!=='current').length+' 条需复核的引用'));
  }));
  out.append(lookup);

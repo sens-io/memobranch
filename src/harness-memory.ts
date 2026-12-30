@@ -13,6 +13,7 @@ import type { MemoryVault } from './vault.js';
 export type AutomaticMemoryMode = 'off' | 'recall' | 'recall-and-capture';
 export interface AutomaticMemoryOptions {
   mode: AutomaticMemoryMode;
+  detail?:import('./context-layers.js').ContextDetail;
   scope: Scope;
   sensitivity: Sensitivity;
   limit: number;
@@ -57,7 +58,7 @@ export function registerAutomaticMemory(ctx: Context, vault: MemoryVault, princi
     try {
       const warning = 'Check changed project references against the current checkout.\n';
       const recalled = await run(combined.signal, () => vault.recall(query, {
-        limit: options.limit, maxCharacters: Math.max(1, options.maxContextCharacters - INTRODUCTION.length),
+        detail:options.detail,limit: options.limit, maxCharacters: Math.max(1, options.maxContextCharacters - INTRODUCTION.length),
         includeSensitive: false, includeSecret: false, semantic: false,
       }));
       const caution = recalled.project?.checks.some(c => c.status !== 'current') ? warning : '';

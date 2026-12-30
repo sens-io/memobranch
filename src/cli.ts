@@ -6,9 +6,10 @@ import { AgentMemoryError, toAgentMemoryError } from './errors.js';
 import { MaintenanceService } from './maintenance.js';
 import { authorize, localAdminPrincipal, principalFromEnv, type Principal } from './policy.js';
 import { memoryKinds, scopes, sensitivities, type Actor, type MemoryKind, type Scope, type Sensitivity } from './types.js';
+import { contextDetails } from './context-layers.js';
 import { projectFromEnv } from './git-project.js';
 import { MemoryVault } from './vault.js';
-import { startDemo } from './demo.js';
+import { startDemo, checkDemoClient } from './demo.js';
 import { startWebServer } from './web.js';
 
 import { VERSION } from './version.js';
@@ -45,6 +46,10 @@ async function main(): Promise<void> {
     return;
   }
   if (parsed.command === 'demo') {
+    if (!parsed.positionals.length && flagBoolean(parsed,'check-client') && [...parsed.flags.keys()].every(k=>k==='check-client'||k==='json')){
+      print(await checkDemoClient());
+      return;
+    }
     if (parsed.positionals.length || [...parsed.flags.keys()].some(key => key !== 'port')) throw new Error('Demo accepts only --port');
     let stop!: () => void;
     const stopped = new Promise<void>(done => { stop = done; });
@@ -186,6 +191,7 @@ async function main(): Promise<void> {
       const expectedRevision = flagString(parsed, 'expected-revision');
       print(await runIntegrationSetup(action as 'preview' | 'apply' | 'verify' | 'remove', {
         client, configPath: resolve(flagString(parsed, 'config') ?? defaultConfig), vaultRoot: root, permissions,
+        ...(action==='verify'&&parsed.flags.has('query')&&{probe:{query:requiredFlag(parsed,'query'),maxCharacters:numberFlag(parsed,'max-chars',12000)}}),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
       }));
       return;
@@ -285,6 +291,14 @@ async function main(): Promise<void> {
       print(await vault.debugRecall(requiredText(parsed.positionals.join(' '), 'A recall query is required'),
         { limit, includeSensitive, includeSecret, semantic, maxCharacters, maxTokens, residentShare, adaptive: flagBoolean(parsed, 'adaptive') },
         file ? await readImportPreview(file) : undefined));
+      return;
+    }
+    case 'expand': {
+      if (parsed.positionals.length !== 1) throw new Error('Choose one context reference');
+      print(await vault.expand({ reference:parsed.positionals[0],
+        maxCharacters:numberFlag(parsed, 'max-chars', 12_000),
+        ...(parsed.flags.has('max-tokens') && { maxTokens:numberFlag(parsed, 'max-tokens',1) }),
+        includeSensitive:flagBoolean(parsed,'include-sensitive'),includeSecret:flagBoolean(parsed,'include-secret') }));
       return;
     }
     case 'recall':
@@ -884,7 +898,7 @@ function numberFlag(args: ParsedArgs, name: string, fallback: number): number {
 }
 
 function contextBudget(args: ParsedArgs) {
-  return { maxCharacters: numberFlag(args, 'max-chars', 12_000),
+  return { detail:enumFlag(args,'detail',contextDetails,'full'),maxCharacters: numberFlag(args, 'max-chars', 12_000),
     ...(args.flags.has('max-tokens') ? { maxTokens: numberFlag(args, 'max-tokens', 1) } : {}),
     ...(args.flags.has('resident-share') ? { residentShare: numberFlag(args, 'resident-share', 0.25) } : {}) };
 }
@@ -933,7 +947,9 @@ function help(): string {
 Usage:
   amem init [path] [--name NAME]
   amem config [migrate] | policy | version
+  amem demo --check-client
   amem setup [preview|apply|verify|remove] [--client claude-code|cursor|openclaw|codex] [--config PATH] --root VAULT
+    verify optionally takes --query TEXT and --max-chars N to test approved memory and expansion
     apply/remove require --expected-revision HASH; --permissions read,write is explicit opt-in
   amem capture <text|-> [--extract] [--scope SCOPE] [--sensitivity LEVEL]
   amem extract <evidence-id>
@@ -947,8 +963,9 @@ Usage:
   amem impact <page-key> [--at ISO_TIMESTAMP]
   amem project status | project review --file FILE  (host AMEM_PROJECT_ROOT, optional AMEM_PROJECT_WORKTREE and AMEM_PROJECT_MODE)
   amem debug-recall <query> [--receipt FILE] [--adaptive] [--limit N] [--max-chars N]
-  amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
-  amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
+  amem expand <reference> [--max-chars N] [--max-tokens N]
+  amem recall <query> [--detail full|auto|overview|index] [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
+  amem context <query> [--detail full|auto|overview|index] [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
   amem obsidian export|return <page-key> --file NOTE.md [--approval DIGEST]
   amem migrate-agent --file FILE [--scope user] [--sensitivity internal] [--approval DIGEST]
   amem import sync|watch <directory> [--git] [--confirm] [--interval-ms 30000]

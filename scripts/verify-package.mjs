@@ -29,6 +29,8 @@ try {
     'dist/demo.js', 'dist/turn-hook.js', 'dist/adaptive-recall.js', 'dist/memory-branch.js',
     'dist/recall-debug.js', 'dist/wiki-graph.js', 'dist/source-sync.js', 'dist/note-exchange.js',
     'docs/demo.md', 'docs/images/web-overview.jpg',
+    'dist/git-project.js', 'dist/project-check.js', 'dist/project-impact.js', 'dist/handoff.js', 'dist/context-layers.js',
+    'docs/project-memory.md', 'docs/project-checks.md', 'docs/project-inbox.md', 'docs/handoff.md', 'docs/context-layers.md',
     'dist/deepseek-harness.js', 'dist/deepseek-harness.d.ts', 'cordis.patch.yml',
     'dist/wiki.js', 'dist/wiki.d.ts', 'dist/wiki-types.js', 'dist/wiki-types.d.ts',
     'dist/wiki-schema.js', 'dist/wiki-schema.d.ts',
@@ -87,7 +89,7 @@ try {
     import { Context } from '@deepseek-ai/cordis';
     import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
     import { ToolRuntime } from '@deepseek-ai/dsh-tools';
-    import { MemoryVault, startDemo, startWebServer } from 'memobranch';
+    import { MemoryVault, startDemo, checkDemoClient, startWebServer } from 'memobranch';
     import * as plugin from 'memobranch/deepseek-harness';
     const vaultRoot = join(process.cwd(), 'vault');
     const admin = new MemoryVault(vaultRoot);
@@ -107,6 +109,11 @@ try {
       assert.deepEqual(Buffer.from(await logo.arrayBuffer()), await readFile('node_modules/memobranch/assets/logo.png'));
       console.log('Installed package: authenticated Web console and bundled assets passed.');
     } finally { await web.stop(); }
+    const probe = await checkDemoClient();
+    assert.equal(probe.selected, 2);
+    assert.equal(probe.expanded, 'full');
+    assert.equal(probe.pendingExcluded, true);
+    console.log('Installed package: isolated MCP retrieval, expansion and exclusion of pending candidates passed.');
     const demo = await startDemo();
     try {
       const response = await fetch(demo.url + '/api/usage', { method: 'POST',

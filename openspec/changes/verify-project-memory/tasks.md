@@ -11,7 +11,7 @@
 - [x] Group changes and affected questions, review differences, defer or dismiss, and prepare updates for human review.
 
 ## 5. Budget context
-- [ ] Provide on-demand context levels and explanations for omitted or unavailable records, with checked expansion.
+- [x] Provide on-demand context levels and explanations for omitted or unavailable records, with checked expansion.
 
 ## 6. Reuse experience and exchange knowledge
 - [ ] Link reviews and test evidence to learned procedures, detect drift and exchange reviewed interlinked notes.

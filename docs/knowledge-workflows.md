@@ -61,3 +61,7 @@ Dates require ISO timestamps with an explicit timezone and at most three fractio
 Use [public HTTPS imports](public-web-import.md), [local PDFs](pdf-import.md) or [selected-page OCR](local-pdf-processing.md) for additional evidence. Submit [compilation jobs](wiki-jobs.md) separately and review the results before applying them.
 
 [Fact-effective time](effective-time.md), [Git revision dates](dated-wiki-views.md) and [observed availability](knowledge-availability.md) answer different questions. A commit date alone cannot establish when a fact was true or what an agent knew.
+
+## Small context windows
+
+The default returns complete records. To request a bounded overview or index and fetch selected records later, see [context levels](context-layers.md).

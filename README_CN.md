@@ -112,7 +112,7 @@ amem doctor --root ~/my-agent-memory --json
 
 | 我想做什么 | 相关指南 |
 | --- | --- |
-| 继续项目（开发分支） | [核对 Git 版本](docs/project-memory.md) · [跨 Agent 任务交接](docs/handoff.md) · [记忆回归测试](docs/project-checks.md) · [维护待办与常用问题](docs/project-inbox.md) |
+| 继续项目（开发分支） | [核对 Git 版本](docs/project-memory.md) · [跨 Agent 任务交接](docs/handoff.md) · [记忆回归测试](docs/project-checks.md) · [维护待办与常用问题](docs/project-inbox.md) · [分层读取与接入检查](docs/context-layers.md) |
 | 接入 Agent | [客户端配置与可选自动记忆](docs/integrations.md) · [审核与纠正](docs/memory-adoption.md) · [Python 适配器（源码）](https://github.com/sens-io/memobranch/tree/main/python) |
 | 改进召回 | [上下文预算与来源版本](docs/knowledge-workflows.md) · [反馈与排序](docs/adaptive-recall.md) · [回放召回决策](docs/recall-debug.md) |
 | 导入资料 | [目录与 Git 同步](docs/source-sync.md) · [公开网页](docs/public-web-import.md) · [PDF](docs/pdf-import.md) · [可选 OCR](docs/local-pdf-processing_CN.md) · [Obsidian 与聊天迁移](docs/note-exchange.md) |

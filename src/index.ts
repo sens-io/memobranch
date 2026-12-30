@@ -25,7 +25,7 @@ export type { WebImportPlan, WebImportOptions, WebImportProgress, WebPreviewOpti
 export { previewPdfImport, applyPdfImport, readPdfImportPlan, serializePdfImportPlan, readPdfOriginal, readPdfPage } from './pdf-import.js';
 export type { PdfImportPlan, PdfTextImportPlan, PdfProcessedImportPlan, PdfImportOptions, PdfPreviewOptions } from './pdf-import.js';
 export type { PdfProcessingSelection, PdfProcessorConfig, PdfPageProcessing } from './pdf-processing-schema.js';
-export { startDemo } from './demo.js';
+export { startDemo, checkDemoClient } from './demo.js';
 export { startWebServer } from './web.js';
 export type { WebHandle, WebOptions } from './web.js';
 export type { CaptureOptions, CaptureResult, ConsolidationResult, MemoryVaultOptions, RecallResult } from './vault.js';
@@ -47,3 +47,4 @@ export type { GitProject, ProjectDecision, ProjectReport, ProjectReview } from '
 export { handoffAction, type HandoffAction } from './handoff.js';
 export { projectSuite, projectCheckInput, type ProjectCheck } from './project-check.js';
 export { impactAction, type ImpactAction } from './project-impact.js';
+export { contextDetails, expansionSchema, type ContextDetail } from './context-layers.js';

@@ -1,3 +1,4 @@
+import { contextDetailSchema, expansionSchema } from './context-layers.js';
 import { impactAction } from './project-impact.js';
 import { projectCheckInput } from './project-check.js';
 import { handoffAction } from './handoff.js';
@@ -51,8 +52,10 @@ const routes: Record<string, Route> = {
   'project-check': route('read', projectCheckInput, (vault, input) => vault.projectCheck(input)),
   'project-status': route('read', empty, vault => vault.projectStatus()),
   'project-review': route('review', projectAction, (vault, input) => vault.reviewProject(input)),
-  recall: route('read', z.object({ query: text, maxCharacters: z.number().int().positive().optional() }).strict(),
-    (vault, { query, maxCharacters }) => vault.recall(query, maxCharacters === undefined ? {} : { maxCharacters })),
+  recall: route('read', z.object({ query: text, maxCharacters: z.number().int().positive().optional(),
+    maxTokens:z.number().int().positive().max(100000).optional(), detail:contextDetailSchema.optional() }).strict(),
+    (vault, { query, maxCharacters, maxTokens, detail }) => vault.recall(query, { detail, maxTokens,...(maxCharacters === undefined ? {} : { maxCharacters }) })),
+  expand: route('read', expansionSchema,(vault,input)=>vault.expand(input)),
   'experience-capture': route('write', experienceCaptureToolSchema, (vault, { trace, scope, sensitivity }) => vault.experienceCapture(trace, {
     ...(scope === undefined ? {} : { scope }), ...(sensitivity === undefined ? {} : { sensitivity }),
   })),
