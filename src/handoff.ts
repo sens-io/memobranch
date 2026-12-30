@@ -41,7 +41,7 @@ const stored = z.object({
   createdAt: z.string().datetime(), expiresAt: z.string().datetime(), task, observed,
 }).strict();
 type Record = z.infer<typeof stored>;
-type Validation = { validationId: string; passed: boolean; at: string; cases: number; expiresAt: string };
+type Validation = { validationId: string; passed: boolean; needsRepeat?: boolean; at: string; cases: number; expiresAt: string };
 function unavailable(): never {
   throw new AgentMemoryError('NOT_FOUND', 'The selected handoff is unavailable or expired');
 }

@@ -84,8 +84,11 @@ async function merged(project: ProjectSnapshot, commit: string) {
   // rev-list A..B is empty precisely when B is reachable from A. This works for
   // normal merges, fast-forwards and a supplied squash-result commit.
   return (
-    !(await projectGit(project.worktree, 'rev-list', '--max-count=1', project.commit + '..' + commit)).trim() &&
-    (await projectGit(project.worktree, 'rev-parse', '--verify', commit + '^{commit}')).trim() === commit
+    // An object can disappear after a rewrite. Still compare the recorded file
+    // versions to HEAD so inspection can explain exactly what changed.
+    (await projectGit(project.worktree, 'rev-parse', '--revs-only', '--no-flags', commit + '^{commit}')).trim() ===
+      commit &&
+    !(await projectGit(project.worktree, 'rev-list', '--max-count=1', project.commit + '..' + commit)).trim()
   );
 }
 export async function bindExperienceReview(

@@ -34,6 +34,8 @@ async function experiences(){
   const item=field(name,title,type);proposalFields[name]=item.input;if(type==='textarea')item.label.classList.add('wide');prepareForm.append(item.label);
  }
  proposalFields.name.pattern='[a-z0-9]+(-[a-z0-9]+)*';proposalFields.name.maxLength=63;proposalFields.description.maxLength=1000;proposalFields.procedure.maxLength=100000;
+ const level=field('proposalSensitivity','候选与评审的敏感级别','text','inherit',[['inherit','继承最高来源级别'],...classifications()[1][4]]);
+ prepareForm.append(level.label,el('p','muted','提高级别时，请先在上方明确勾选相应的敏感或机密资料。不能低于来源级别。'));
  const withReview=field('withReview','关联已合并的代码评审','checkbox',false),reviewFields={},reviewBox=el('fieldset','experience-case wide');
  reviewBox.hidden=true;
  reviewBox.append(el('legend','','核对评审与测试'),el('p','muted','来源按顺序填写同一任务的失败、修复后通过和另一个成功任务。Git 只核对已提交的文件版本，评审理由与观察结果由你提供。'));
@@ -64,7 +66,7 @@ async function experiences(){
    if(!attempt.live())return;
    const status={current:'当前提交的文件版本与评审相同',changed:'以下实现或测试文件已变化，请重新评审',unbound:'请先绑定项目', 'other-project':'当前项目与评审不符','not-merged':'当前分支未包含评审提交'};
    if(data.project)files.append(el('p','',status[data.project.status]),...data.project.changes.map(c=>el('p','', (c.role==='test'?'测试':'实现')+' · '+(c.reason==='changed'?'有变化':'缺失')+' · '+c.path)));
-   files.append(el('p',data.ready?'review-summary':'muted',data.expired?'候选已过期，请重新生成。':!data.passed?'本轮验证未通过。':data.needsRepeat?'还需关联本轮结果复验。':data.ready?'验证通过，导出前仍需确认。':'暂不可导出，请核对项目。'),pretty(data));message('复查完成。');
+   files.append(el('p',data.ready?'review-summary':'muted',data.notYetValid?'候选尚未生效，请核对本机时间。':data.expired?'候选已过期，请重新生成。':!data.passed?'本轮验证未通过。':data.needsRepeat?'还需关联本轮结果复验。':data.ready?'验证通过，导出前仍需确认。':'暂不可导出，请核对项目。'),pretty(data));message('复查完成。');
  });});
  exportForm.append(validationId.label,inspect,exportButton);exportCard.append(exportForm,files);out.append(exportCard);
  const stop=button('停止当前操作',()=>{if(!busy)return;turn++;active?.abort();active=null;busy=false;exported=null;files.replaceChildren();feedback.textContent='已停止等待，未自动重试。保存可能已经完成；先重新读取记录及 Git 历史，再决定是否重试。';sync();},'danger');feedback.append(stop);
@@ -93,7 +95,7 @@ async function experiences(){
   }
   if(offset>0)pager.append(button('上一页',()=>load(Math.max(0,offset-result.limit))));pager.append(el('span','muted','共 '+result.total+' 条 · '+(offset+1)+' 起'));if(offset+result.limit<result.total)pager.append(button('下一页',()=>load(offset+result.limit)));message('原始记录已读取；列表标记不代表验证通过。');
  });}
- for(const input of [kind.input,sensitive.input,secret.input])input.addEventListener('change',()=>{invalidate();rows.replaceChildren(empty('选择已变化，请重新读取。'));pager.replaceChildren();});
+ for(const input of [kind.input,sensitive.input,secret.input])input.addEventListener('change',()=>{if(input!==kind.input)invalidate();rows.replaceChildren(empty('选择已变化，请重新读取。'));pager.replaceChildren();});
  prepareForm.addEventListener('input',()=>invalidate());validationForm.addEventListener('input',()=>invalidate(false));
  validationId.input.addEventListener('input',()=>{if(busy)return;exported=null;files.replaceChildren();sync();});
  captureForm.addEventListener('submit',async event=>{event.preventDefault();if(busy||!live())return;if(!await ask('确认保存经历？','保存不可变的原始证据，不是正式知识；表单内容会保留。'))return;
@@ -101,6 +103,7 @@ async function experiences(){
   void run('正在保存经历；不要重复提交…',async attempt=>{const result=await api('experience-capture',{trace,scope,sensitivity},attempt.signal);if(!attempt.live())return;message('已保存经历：'+result.evidenceId+'。可重新读取列表并加入候选来源；表单内容保留。');});
  });
  prepareForm.addEventListener('submit',event=>{event.preventDefault();if(busy||!live())return;invalidate();const proposal=Object.fromEntries(Object.entries(proposalFields).map(([key,input])=>[key,input.value]));for(const key of ['traceIds','conditions','limitations'])proposal[key]=lines(proposal[key]);
+  if(level.input.value!=='inherit')proposal.sensitivity=level.input.value;
   if(withReview.input.checked)proposal.review=Object.fromEntries(Object.entries(reviewFields).map(([key,input])=>[key,['implementation','tests'].includes(key)?lines(input.value):input.value.trim()]));
   void run('正在绑定来源和完整步骤…',async attempt=>{const result=await api('experience-prepare',{proposal:{...proposal,...flags()}},attempt.signal);if(!attempt.live())return;plan=result;previous.label.hidden=!plan.codeReview;planView.append(el('div','review-summary',result.name+' · '+result.scope+' / '+result.sensitivity+' · 候选到期 '+stamp(result.expiresAt)));const detail=el('details');detail.append(el('summary','','核对完整候选与来源'),pretty(result));planView.append(detail);message('候选已生成，尚未验证；没有批准任何记忆。');});
  });

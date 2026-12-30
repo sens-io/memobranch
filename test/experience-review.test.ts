@@ -9,6 +9,7 @@ import {
   type ExperienceTraceInput,
   startWebServer,
 } from '../src/index.js';
+import { checkExperienceReview } from '../src/experience-review.js';
 import { projectFixture, masterKey } from './project-fixture.js';
 
 const suite: ExperienceSuite = {
@@ -104,6 +105,15 @@ test('reviewed experience keeps the failure, retry and support. Two linked valid
   const before = await vaultHead();
   const status = await v.experienceInspect(id);
   assert.equal(status.ready, true);
+  const now = Date.now;
+  try {
+    Date.now = () => Date.parse(plan.createdAt) - 1000;
+    const pending = await v.experienceInspect(id);
+    assert.equal(pending.notYetValid, true);
+    assert.equal(pending.ready, false);
+  } finally {
+    Date.now = now;
+  }
   assert.equal(status.project?.status, 'current');
   assert.deepEqual(await cli('experience', 'inspect', id), status);
   const exported = await v.experienceExport(id, { confirm: true });
@@ -123,7 +133,7 @@ test('reviewed experience keeps the failure, retry and support. Two linked valid
     recipient: 'codex',
     goal: 'Review result',
     next: 'Inspect the report',
-    validations: [id],
+    validations: [id, first.evidenceId],
     confirm: true,
   });
   if (saved.action !== 'save') throw new Error('no handoff');
@@ -132,14 +142,18 @@ test('reviewed experience keeps the failure, retry and support. Two linked valid
     if (r.action !== 'resume') throw new Error('no resume');
     return r.observed;
   };
-  assert.equal((await resume()).validations[0]?.passed, true);
+  const restored = await resume();
+  assert.equal(restored.validations[0]?.passed, true);
+  assert.equal(restored.validations[0]?.needsRepeat, false);
+  assert.equal(restored.validations[1]?.passed, true);
+  assert.equal(restored.validations[1]?.needsRepeat, true);
   await commit('unrelated.txt', 'Updated contact');
   assert.equal((await v.experienceInspect(id)).ready, true);
   const changed = await commit('trim.ts', code + ' // changed');
   const info = await v.experienceInspect(id);
   assert.equal(info.ready, false);
   assert.deepEqual(info.project?.changes, [{ path: 'trim.ts', role: 'implementation', reason: 'changed' }]);
-  assert.equal((await resume()).unavailableValidations, 1);
+  assert.equal((await resume()).unavailableValidations, 2);
   await assert.rejects(v.experienceExport(id, { confirm: true }), /changed/);
   await assert.rejects(v.experiencePrepare(proposal), /changed/);
   const refreshed = await v.experiencePrepare({ ...proposal, review: { ...review, commit: changed } });
@@ -157,6 +171,12 @@ test('reviewed experience keeps the failure, retry and support. Two linked valid
   assert.equal((await v.experienceInspect(id)).ready, true);
   await git('checkout', '-q', review.commit + '~1');
   assert.equal((await v.experienceInspect(id)).project?.status, 'not-merged');
+  const unavailable = await checkExperienceReview(v.project, {
+    ...plan.codeReview!,
+    review: { ...review, commit: '1'.repeat(40) },
+  });
+  assert.equal(unavailable.status, 'not-merged');
+  assert.deepEqual(unavailable.changes, [{ path: 'trim.test.ts', role: 'test', reason: 'missing' }]);
   await assert.rejects(v.experienceExport(id, { confirm: true }), invalid);
 });
 
@@ -255,6 +275,11 @@ test('Web lets an operator repeat a reviewed proposal and names changed test fil
     assert.equal(response.status, status, JSON.stringify(data));
     return data.result;
   };
+  const higher = await post('prepare', {
+    proposal: { ...proposal, sensitivity: 'sensitive', includeSensitive: true },
+  });
+  assert.equal(higher.sensitivity, 'sensitive');
+  await post('prepare', { proposal: { ...proposal, sensitivity: 'public' } }, 400);
   const plan = await post('prepare', { proposal });
   const first = await post('validate', { plan, suite, confirm: true });
   const second = await post('validate', { plan, suite, confirm: true, previousValidationId: first.evidenceId });

@@ -298,8 +298,10 @@ export class ExperienceEngine {
     });
     throwIfCancelled();
     this.access(plan.scope,plan.sensitivity,options,plan.tenantId);
-    if (Date.parse(result.expiresAt) <= Date.now()) return {...result, expired:true,ready:false};
-    return result;
+    const now=Date.now();
+    const expired=Date.parse(plan.expiresAt)<=now;
+    const notYetValid=Date.parse(plan.createdAt)>now;
+    return {...result,expired,notYetValid,ready:result.ready && !expired && !notYetValid};
   }
 
   /** Verify selected validation evidence without exporting its source or procedure. */
@@ -311,7 +313,9 @@ export class ExperienceEngine {
     await this.checkPlan(report.plan, {});
     await this.coverage(report.plan, report.suite);
     if (doc.meta.scope !== report.plan.scope || doc.meta.sensitivity !== report.plan.sensitivity) fail('Validation scope changed');
-    return { validationId, passed: passing(report) && await this.repeated(report, {}), at: report.createdAt, cases: report.results.length, expiresAt: report.plan.expiresAt };
+    const repeated = await this.repeated(report, {});
+    return { validationId, passed: passing(report), ...(report.plan.codeReview && { needsRepeat: !repeated }),
+      at: report.createdAt, cases: report.results.length, expiresAt: report.plan.expiresAt };
   }
 
   async export(validationId: string, input: ExperienceSelection & { confirm: boolean }) {
