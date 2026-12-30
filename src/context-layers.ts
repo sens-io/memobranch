@@ -55,6 +55,7 @@ export function recordOf(doc: ProjectPage) {
     conditions: [...m.conditions, ...(m.type === 'memory' ? factValidityConditions(m) : [])],
     uncertainty: m.type === 'memory' ? [] : [...m.uncertainty],
     evidence: [...m.evidence],
+    ...(m.expiresAt ? { expiresAt: m.expiresAt } : {}),
     ...(m.type === 'memory' ? factValidityFields(m) : {}),
   };
 }

@@ -99,7 +99,7 @@ export interface RecallResult {
   project?: ProjectReport;
   text: string;
   memories: SearchHit[];
-  wikiPages: Array<{ key: string; id: string; path: string; revision: number; body: string; conditions: string[]; uncertainty: string[]; evidence: string[]; validFrom?: string; validUntil?: string }>;
+  wikiPages: Array<{ key: string; id: string; path: string; revision: number; body: string; conditions: string[]; uncertainty: string[]; evidence: string[]; validFrom?: string; validUntil?: string; expiresAt?: string }>;
   truncated: boolean;
   budget?: ContextBudgetReport;
 }
@@ -1442,7 +1442,7 @@ export class MemoryVault {
     return { ...changed.value, commit: changed.commit };
   }
 
-  async recall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean } = {}): Promise<RecallResult> {
+  async recall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean; projectWarningCharacters?: number } = {}): Promise<RecallResult> {
     return this.executeRecall(query, options);
   }
 
@@ -1454,7 +1454,12 @@ export class MemoryVault {
     const id = referenceId(reference), selection = { includeSensitive, includeSecret };
     const { result, doc } = await this.settledRead(async () => {
       const config = await this.config();
-      const doc = (await this.wikiEngine().referencePages(selection)).find(item => item.meta.id === id && activeNow(item));
+      // Ordinary explicit facts can be approved without external Wiki sources.
+      // Resolve them through the same reader as resident memories.
+      const doc = id.startsWith('mem-')
+        ? (await this.readDirectory<MemoryMeta>('wiki', 'read', selection))
+          .find(item => item.meta.type === 'memory' && item.meta.id === id && activeNow(item))
+        : (await this.wikiEngine().recallPages([id], selection)).find(item => activeNow(item));
       if (!doc) missingReference();
       const checked = await this.checkedProject([doc],selection,undefined,true);
       const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project };
@@ -1499,7 +1504,7 @@ export class MemoryVault {
     });
   }
 
-  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions?: RecallDecision[], wiki?: WikiEngine, candidates?: RecallResult['wikiPages']): Promise<RecallResult> {
+  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean; projectWarningCharacters?: number }, decisions?: RecallDecision[], wiki?: WikiEngine, candidates?: RecallResult['wikiPages']): Promise<RecallResult> {
     const requested = options.maxCharacters ?? 12_000;
     if (!Number.isSafeInteger(requested) || requested < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Recall character budget must be a positive integer');
     return this.settledRead(async () => {
@@ -1524,8 +1529,12 @@ export class MemoryVault {
       } else if (this.project) limited = records.splice(Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
       candidates?.push(...records.map(item => item.record));
       const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project };
+      // Automatic clients add a warning only when this same snapshot has drift.
+      const reserved = options.projectWarningCharacters ?? 0;
+      if (!Number.isSafeInteger(reserved) || reserved < 0) throw new AgentMemoryError('VALIDATION_FAILED','Invalid project warning budget');
+      const space = checked?.report.checks.some(c => c.status !== 'current') ? requested - reserved : requested;
       const packed = packContext(records.map(({ document }) => contextBlock(document,'retrieved',binding,detail)),
-        { ...options, maxCharacters: Math.min(requested, config.limits.maxContextCharacters) });
+        { ...options, maxCharacters: Math.min(Math.max(space, 1), config.limits.maxContextCharacters) });
       const selected = new Set(packed.selected.filter(block => !block.level || block.level==='full').map(block => block.id));
       if (decisions && baseline) {
         const omitted = new Map(packed.budget.omitted.map(item => [item.id, item.reason]));
@@ -1540,7 +1549,8 @@ export class MemoryVault {
           baseline: hit.score, score: hit.score, semantic: hit.semanticApplied === true, reason: 'project' });
       }
       await checked?.project?.validate();
-      if (records.some(item => !activeNow(item.document))) missingReference();
+      const returned = new Set(packed.selected.map(block => block.id));
+      if (records.some(item => (candidates || returned.has(item.record.id)) && !activeNow(item.document))) missingReference();
       return { text: packed.text, truncated: packed.truncated, budget: packed.budget, ...(checked && { project: checked.report }),
         ...(packed.budget.levels && {diagnostic:contextSummary(packed.budget,checked?.report)}),
         memories: records.filter(item => selected.has(item.record.id) && item.ordinary).map(({ hit, record }) => ({ ...hit, snippet: record.body })),
@@ -1694,7 +1704,8 @@ export class MemoryVault {
     for (const { document } of recalled) blocks.push(contextBlock(document,'retrieved',binding,detail));
     const identity = stableWikiJson(this.principal);
     const notice = explain && projectNotice(checked?.report);
-    if (notice) blocks.unshift({ id: '@project', section: 'retrieved', text: notice });
+    if (notice) blocks.unshift({ id: '@project', section: 'retrieved',
+      text: detail === 'full' ? notice : JSON.stringify({ type: 'project-notice', message: notice }) });
     const packed = packContext(blocks, { ...options, maxCharacters: Math.min(options.maxCharacters ?? 12_000, config.limits.maxContextCharacters) });
     const documents = new Map([...residentMemories, ...recalled.map(item => item.document)].map(document => [document.meta.id, document]));
     const expected = packed.selected.flatMap(({ id }) => documents.get(id) ?? []);

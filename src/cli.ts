@@ -898,6 +898,7 @@ function numberFlag(args: ParsedArgs, name: string, fallback: number): number {
 }
 
 function contextBudget(args: ParsedArgs) {
+  if (args.flags.has('detail')) requiredFlag(args, 'detail');
   return { detail:enumFlag(args,'detail',contextDetails,'full'),maxCharacters: numberFlag(args, 'max-chars', 12_000),
     ...(args.flags.has('max-tokens') ? { maxTokens: numberFlag(args, 'max-tokens', 1) } : {}),
     ...(args.flags.has('resident-share') ? { residentShare: numberFlag(args, 'resident-share', 0.25) } : {}) };

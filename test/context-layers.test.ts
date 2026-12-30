@@ -159,6 +159,11 @@ test('Git and Wiki references cannot be replayed on another checkout or after su
   const withheld = await preview.recall('Atlas', { detail: 'auto' });
   assert.equal(withheld.diagnostic?.status, 'project');
   assert.equal(withheld.text, '');
+  await sample(preview);
+  const mixed = (await preview.context('Atlas', { detail: 'index' })).split('\n\n').map((line) => JSON.parse(line));
+  assert.ok(mixed.some((row) => row.type === 'project-notice' && row.message.includes('changed')));
+  assert.ok(mixed.some((row) => row.level === 'index' && row.reference));
+  assert.equal(mixed.length, 2);
   await git('checkout', '-q', initial);
   assert.match((await vault.expand({ reference })).text, /4100/);
   await vault.wikiRevoke('source:' + id, 'No longer supported');
@@ -168,6 +173,8 @@ test('Git and Wiki references cannot be replayed on another checkout or after su
 test('real CLI, MCP and web can expand one pointer with equivalent actors and no model', async (t) => {
   const f = await projectFixture(t);
   await f.vault.approve((await f.propose(4100)).id);
+  await assert.rejects(f.cli('recall', 'Atlas', '--detail'), /--detail/);
+  await assert.rejects(f.cli('context', 'Atlas', '--detail'), /--detail/);
   const index = await f.cli('recall', 'Atlas', '--detail', 'index');
   const { reference } = JSON.parse(index.text);
   assert.match((await f.cli('expand', reference)).text, /4100/);
@@ -302,6 +309,9 @@ test('real setup probe reports only aggregate outcomes and synthetic hooks retur
       });
     for (const [reason, sample] of [
       ['off', trigger('off')],
+      ['ignored-event', trigger('capture')],
+      ['ignored-event', trigger('recall', f.source, ' ')],
+      ['ignored-event', trigger('recall', f.source, 'x'.repeat(2001))],
       ['project-mismatch', trigger('recall', f.vault.root)],
       ['no-match', trigger('recall', f.source, 'missing-xyz')],
     ] as const) {
@@ -330,4 +340,121 @@ test('resident share is a reservation and a compact resident upgrades in otherwi
   );
   assert.equal(result.text, '0123456789');
   assert.equal(result.truncated, false);
+});
+
+test('explicit ordinary memories do not require Wiki ingestion or a separate evidence document to expand', async (t) => {
+  const { vault } = await projectFixture(t);
+  const candidate = await vault.propose({
+    key: 'Atlas local report',
+    kind: 'fact',
+    statement: 'Atlas results follow [project guide](./guide.md).',
+    scope: 'project',
+    sensitivity: 'internal',
+    confidence: 1,
+    conditions: [],
+    tags: [],
+    explicit: true,
+  });
+  const { memoryId } = await vault.approve(candidate.id);
+  const compact = await vault.recall('Atlas', { detail: 'index' });
+  const { reference } = JSON.parse(compact.text);
+  assert.ok(reference.startsWith(memoryId + '.'));
+  assert.equal(JSON.parse((await vault.contextDetailed('Atlas', { detail: 'index' })).text).reference, reference);
+  assert.equal((await vault.expand({ reference })).text, (await vault.recall('Atlas')).text);
+});
+
+test('expiry is visible even after expanding an index and the expiry of an omitted hit does not discard valid results', async (t) => {
+  const { vault } = await projectFixture(t);
+  const expiresAt = new Date(Date.now() + 60000).toISOString();
+  const sample = {
+    kind: 'fact' as const,
+    scope: 'project' as const,
+    sensitivity: 'internal' as const,
+    confidence: 1,
+    explicit: true,
+    conditions: [],
+    tags: [],
+  };
+  await vault.approve(
+    (
+      await vault.propose({
+        ...sample,
+        key: 'Atlas example',
+        statement: 'Atlas ' + 'instruction '.repeat(200),
+        expiresAt,
+      })
+    ).id
+  );
+  const { reference } = JSON.parse((await vault.recall('Atlas', { detail: 'index' })).text);
+  const expanded = await vault.expand({ reference });
+  assert.equal(JSON.parse(expanded.text).expiresAt, expiresAt);
+  assert.equal(expanded.budget.characters, expanded.text.length);
+  await vault.approve((await vault.propose({ ...sample, key: 'Atlas short', statement: 'Atlas green.' })).id);
+  const now = Date.now;
+  let advanced = false;
+  try {
+    const result = await vault.recall('Atlas', {
+      maxCharacters: 1000,
+      tokenCounter: {
+        name: 'test',
+        estimated: true,
+        count(text) {
+          if (text) {
+            Date.now = () => Date.parse(expiresAt) + 1;
+            advanced = true;
+          }
+          return text.length;
+        },
+      },
+    });
+    assert.equal(advanced, true);
+    assert.match(result.text, /green/);
+    assert.doesNotMatch(result.text, /instruction/);
+  } finally {
+    Date.now = now;
+  }
+});
+
+test('the automatic hook reserves a project warning before choosing how much of the good record fits', async (t) => {
+  const f = await projectFixture(t);
+  await f.vault.approve((await f.propose(4100)).id);
+  await f.commit('guide.md', f.fact(4200));
+  const approve = async (n: number) =>
+    f.vault.approve(
+      (
+        await f.vault.propose({
+          key: 'Atlas budget',
+          kind: 'fact',
+          statement: 'Atlas ' + 'x'.repeat(n),
+          scope: 'project',
+          sensitivity: 'internal',
+          confidence: 1,
+          explicit: true,
+          conditions: [],
+          tags: [],
+        })
+      ).id
+    );
+  const provisional = await approve(10);
+  const size = (await f.vault.recall('Atlas')).text.length;
+  await f.vault.forget(provisional.memoryId, 'Recalculate size');
+  await approve(5810 - size);
+  assert.equal((await f.vault.recall('Atlas')).text.length, 5800);
+  const r = spawnSync(
+    process.execPath,
+    [resolve('dist/turn-hook.js'), 'codex', 'recall', f.vault.root, f.source, f.tenant],
+    {
+      cwd: f.source,
+      env: { ...f.env, AMEM_CONTEXT_DETAIL: 'auto', AMEM_HOOK_DIAGNOSTICS: '1' },
+      encoding: 'utf8',
+      input: JSON.stringify({ cwd: f.source, prompt: 'Atlas', hook_event_name: 'UserPromptSubmit' }),
+    }
+  );
+  assert.equal(r.status, 0, r.stderr);
+  const text = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+  assert.ok(text.length <= 6000);
+  assert.match(text, /do not match/);
+  assert.match(text, /reference"/);
+  assert.doesNotMatch(text, /4100|xxx/);
+  assert.equal(JSON.parse(r.stderr).reason, 'delivered');
 });

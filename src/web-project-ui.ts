@@ -3,6 +3,7 @@ export const projectStyle = String.raw`
 .project-summary code { color:var(--mint); font:14px var(--mono); }
 .project-list { margin:20px 0 0 6px; padding-left:21px; border-left:1px solid #395182; min-width:0; }
 .project-item { position:relative; padding:14px 0; min-width:0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.project-reference { display:block; white-space:normal; overflow-wrap:anywhere; user-select:all; margin:8px 0; }
 .project-item::before { position:absolute; content:""; width:9px; height:9px; border-radius:50%; background:#ffda94; left:-26px; top:25px; box-shadow:0 0 0 5px var(--surface); }
 .project-item.current::before { background:var(--mint); }
 .project-item.current .project-status { color:var(--mint); }
@@ -67,8 +68,11 @@ async function projectView(){
    const record=JSON.parse(line),row=el('section','project-item');
    if(!record.reference){row.append(el('pre','',line));target.append(row);continue;}
    row.append(el('strong','',record.topic||record.type),el('small','muted',' · '+record.scope+' · '+record.level));
+   row.append(el('code','project-reference',record.reference));
    if(record.conditions?.length)row.append(el('p','','适用条件'),textList(record.conditions,''));
    if(record.uncertainty?.length)row.append(el('p','','未确认事项'),textList(record.uncertainty,''));
+   if(record.expiresAt)row.append(el('p','muted','到期时间 · '+record.expiresAt));
+   if(record.sources?.length)row.append(el('p','muted','来源'),textList(record.sources,''));
    const detail=el('div');
    row.append(button('展开完整记录',async e=>{
     const btn=e.currentTarget;btn.disabled=true;
