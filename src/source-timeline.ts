@@ -31,7 +31,7 @@ export function sourceTimeline(sourceUri: string, evidence: MarkdownDocument<Evi
     throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid source timeline options');
   }
   const all = evidence.filter(document => document.meta.sourceUri === sourceUri)
-    .sort((a, b) => Date.parse(b.meta.createdAt) - Date.parse(a.meta.createdAt) || b.path.localeCompare(a.path));
+    .sort(newestSourceFirst);
   // A secret or private version cannot mark a differently classified public
   // version as outdated, even for a reader allowed to see both.
   const latest = new Map<string, MarkdownDocument<EvidenceMeta>>();
@@ -53,4 +53,29 @@ export function sourceTimeline(sourceUri: string, evidence: MarkdownDocument<Evi
   return { sourceUri, timeBasis: 'recorded-time-only' as const, offset, limit, total: filtered.length, items,
     notes: ['Recorded time is not fact-effective time or a historical reconstruction.',
       'An older source reference is a review suggestion, not proof that the page is wrong. Only currently authorized versions and references are shown.'] };
+}
+
+type SourceDocument = MarkdownDocument<EvidenceMeta>;
+
+/** Only named external sources have an implicit recorded-time order. Git
+ * checkouts use the committed blob. Local generated artifacts have no feed. */
+export function externalSeries(item: SourceDocument) {
+  const uri = item.meta.sourceUri;
+  if (!uri || !/^(https?:|file:|urn:)/.test(uri) || uri.startsWith('urn:memobranch:')) return;
+  return JSON.stringify([uri, item.meta.scope, item.meta.sensitivity]);
+}
+
+export function olderExternalReferences(sources: Iterable<SourceDocument>) {
+  const latest = new Map<string, SourceDocument>(), older = new Set<string>();
+  for (const source of [...sources].sort(newestSourceFirst)) {
+    const key = externalSeries(source);
+    if (!key) continue;
+    if (latest.has(key)) older.add(source.path);
+    else latest.set(key, source);
+  }
+  return older;
+}
+
+export function newestSourceFirst(a: SourceDocument, b: SourceDocument) {
+  return Date.parse(b.meta.createdAt) - Date.parse(a.meta.createdAt) || b.path.localeCompare(a.path);
 }

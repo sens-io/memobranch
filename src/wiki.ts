@@ -1,3 +1,4 @@
+import { olderExternalReferences } from './source-timeline.js';
 import { openProject, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectSnapshot } from './git-project.js';
 import { posix } from 'node:path';
 import { z } from 'zod';
@@ -35,12 +36,14 @@ export interface WikiPort {
   catalogMatches(): Promise<boolean>;
   sign(value: object): Promise<string>;
   verify(value: object, proof: string): Promise<void>;
-  write(document: MarkdownDocument<object>): Promise<void>;
+  write(document: MarkdownDocument<object>, ordinaryOnly?: boolean): Promise<void>;
   log(operation: string, pageIds: string[]): Promise<void>;
   mutate<T>(permission: Permission, operation: string, action: () => Promise<T>, validateBeforeCommit?: () => void, noCommitIf?: (value: T) => boolean, revalidateBeforeCommit?: () => Promise<void>): Promise<{ value: T; commit: string | null }>;
 }
 
 interface State {
+  ordinaryOnly?: true;
+  omitFromPrompt?: Set<string>;
   project?: ProjectSnapshot;
   screened?: boolean;
   notice?: string;
@@ -135,12 +138,13 @@ export class WikiEngine {
     return { created: mutation.value, commit: mutation.commit };
   }
 
-  async ingest(options: { evidenceIds: string[]; apply?: boolean; maxPages?: number }): Promise<{ duplicate: boolean; plan: WikiPlan | null; commit: string | null }> {
+  async ingest(options: { evidenceIds: string[]; apply?: boolean; maxPages?: number }, ordinaryOnly = false): Promise<{ duplicate: boolean; plan: WikiPlan | null; commit: string | null }> {
     const input = checked(z.object({ evidenceIds: z.array(z.string().min(1).max(100)).min(1).max(100).refine((ids) => unique(ids).length === ids.length), apply: z.boolean().optional(), maxPages: maxPagesSchema.optional() }).strict(), options);
     if (input.apply) authorize(this.port.principal, 'review');
-    const state = await this.load('write');
-    await this.screenProject(state);
+    const state = await this.load('write', false, ordinaryOnly ? {} : undefined);
+    if (ordinaryOnly) state.ordinaryOnly = true;
     state.sourceIds = input.evidenceIds;
+    await this.screenProject(state);
     const sources = input.evidenceIds.map((id) => required(state.evidence.get(id), 'Wiki source is unavailable'));
     if (state.project) for (const source of sources) {
       const uri = source.meta.sourceUri;
@@ -163,7 +167,7 @@ export class WikiEngine {
     }
     // Keep an older branch's entity intact when a compiler reuses its logical key.
     const aliases = new Map<string,string>();
-    if (state.changed && sources.some(s => s.meta.sourceUri?.startsWith('git+file:'))) {
+    if (state.changed && (ordinaryOnly || sources.some(s => s.meta.sourceUri?.startsWith('git+file:')))) {
       for (const page of response.pages) {
         if (page.pageType === 'source' || page.key.startsWith('legacy:') || !state.changed.has(page.key)) continue;
         const suffix = sha256(stable([page.key, [...input.evidenceIds].sort()])).slice(0, 24);
@@ -197,7 +201,8 @@ export class WikiEngine {
     };
     const result = await this.port.mutate('review', 'wiki-apply', async () => {
       await checkBranch?.();
-      const state = await this.load('review', false, plan.merge?.selection ?? plan.integration?.selection);
+      const state = await this.load('review', false, plan.ordinaryOnly ? {} : plan.merge?.selection ?? plan.integration?.selection);
+      if (plan.ordinaryOnly) state.ordinaryOnly = true;
       state.sourceIds = plan.sourceIds;
       await this.screenProject(state, project);
       if (state.config.vaultId !== plan.vaultId) fail('Wiki plan belongs to another vault');
@@ -222,11 +227,11 @@ export class WikiEngine {
       });
       for (const page of changed) {
         throwIfCancelled();
-        await this.port.write(page);
+        await this.port.write(page, plan.ordinaryOnly);
       }
       if (plan.receiptId) {
         if (plan.integration ? plan.receiptId !== integrationReceiptId(plan) : plan.kind !== 'compile' || plan.receiptId !== wikiReceiptId(plan.sourceIds)) fail('Invalid Wiki receipt identity');
-        const after = await this.load('review', false, plan.integration?.selection);
+        const after = await this.load('review', false, plan.ordinaryOnly ? {} : plan.integration?.selection);
         const timestamp = nowIso();
         const labels = restrictions(pages.map((page) => page.meta));
         const receipt: MarkdownDocument<WikiReceiptMeta> = {
@@ -237,7 +242,7 @@ export class WikiEngine {
           }, 'receipt'), body: `Completed Wiki ${plan.integration ? 'integration' : 'compilation'}. This receipt is bookkeeping, not evidence or instructions.`,
         };
         assertWikiDocument(asDocument(receipt));
-        await this.port.write(receipt);
+        await this.port.write(receipt, plan.ordinaryOnly);
       }
       if (changed.length) await this.port.log(plan.merge ? `wiki-merge:${plan.merge.fromCommit}` : `wiki-${plan.kind}`, changed.map((page) => page.meta.id));
       return changed.map((page) => page.meta.id);
@@ -271,7 +276,8 @@ export class WikiEngine {
     const project = this.port.project ? await openProject(this.port.project) : undefined;
     if ((project || plan.project) && (!project || !plan.project || project.commit !== plan.project.commit || project.projectId !== plan.project.projectId)) projectError();
     if (plan.integration) assertWikiIntegrationPlanSize(plan);
-    const state = await this.load('read', false, plan.merge?.selection ?? plan.integration?.selection);
+    const state = await this.load('read', false, plan.ordinaryOnly ? {} : plan.merge?.selection ?? plan.integration?.selection);
+    if (plan.ordinaryOnly) state.ordinaryOnly = true;
     state.sourceIds = plan.sourceIds;
     await this.screenProject(state, project);
     await this.verify(plan, 'plan');
@@ -418,12 +424,14 @@ export class WikiEngine {
     return plan;
   }
 
-  async query(question: string, options: { maxPages?: number } = {}): Promise<WikiQueryResult> {
-    const state = await this.load('read');
+  async query(question: string, options: { maxPages?: number } = {}, maintenance?: { omit: Set<string> }): Promise<WikiQueryResult> {
+    const state = await this.load('read', false, maintenance ? {} : undefined);
+    if (maintenance) { state.ordinaryOnly = true; state.omitFromPrompt = maintenance.omit; }
     const normalized = checked(z.string().trim().min(1).max(state.config.limits.maxQueryCharacters), question);
     const input = checked(z.object({ maxPages: maxPagesSchema.optional() }).strict(), options);
     await this.screenProject(state);
-    const binding = state.project ? { project: { projectId: state.project.projectId, commit: state.project.commit } } : {};
+    const binding = { ...(state.ordinaryOnly && { ordinaryOnly: true as const }),
+      ...(state.project && { project: { projectId: state.project.projectId, commit: state.project.commit } }) };
     const notices = state.notice ? [state.notice] : [];
     const keys = await this.navigate(state, { operation: 'query', question: normalized }, input.maxPages ?? 20);
     const generation = { vaultId: state.config.vaultId, model: this.port.llm.model, at: nowIso() };
@@ -447,7 +455,8 @@ export class WikiEngine {
     const result = checked(wikiQueryResultSchema, value);
     const input = checked(z.object({ title: z.string().trim().min(1).max(300).regex(/^[^\r\n]+$/), key: z.string().trim().min(1).max(200).optional(), pageType: z.enum(['query', 'comparison']).default('query'), apply: z.boolean().optional() }).strict(), options);
     if (input.apply) authorize(this.port.principal, 'review');
-    const state = await this.load('write');
+    const state = await this.load('write', false, result.ordinaryOnly ? {} : undefined);
+    if (result.ordinaryOnly) state.ordinaryOnly = true;
     await this.screenProject(state);
     await this.verify(result, 'query');
     if (result.project?.projectId !== state.project?.projectId || result.project?.commit !== state.project?.commit) projectError();
@@ -671,14 +680,14 @@ export class WikiEngine {
   }
 
   private entries(state: State): WikiCatalogEntry[] {
-    return [...state.eligible.values()].map((page) => ({ id: page.meta.id, key: page.meta.key, pageType: page.meta.pageType, title: page.meta.title, summary: page.meta.summary, path: page.path, revision: page.meta.revision, scope: page.meta.scope, sensitivity: page.meta.sensitivity, status: page.meta.status, links: page.meta.links.filter((key) => state.eligible.has(key)), legacy: page.meta.key.startsWith('legacy:') })).sort((a, b) => a.pageType.localeCompare(b.pageType) || a.key.localeCompare(b.key));
+    return [...state.eligible.values()].filter(page => !state.omitFromPrompt?.has(page.meta.id)).map((page) => ({ id: page.meta.id, key: page.meta.key, pageType: page.meta.pageType, title: page.meta.title, summary: page.meta.summary, path: page.path, revision: page.meta.revision, scope: page.meta.scope, sensitivity: page.meta.sensitivity, status: page.meta.status, links: page.meta.links.filter((key) => state.eligible.has(key)), legacy: page.meta.key.startsWith('legacy:') })).sort((a, b) => a.pageType.localeCompare(b.pageType) || a.key.localeCompare(b.key));
   }
 
   private async navigate(state: State, task: object, maximum: number): Promise<string[]> {
-    if (!state.eligible.size) return [];
+    if (!state.eligible.size || (state.omitFromPrompt && !this.entries(state).length)) return [];
     const response = checked(navigateSchema, await this.request(state, 'navigate', { ...task, rules: rulesDto(state), catalog: this.entries(state), maxPages: maximum }));
     if (response.keys.length > maximum) fail('Wiki navigation exceeded its page budget');
-    for (const key of response.keys) if (!state.eligible.has(key)) fail('Wiki navigation selected an unavailable page');
+    for (const key of response.keys) if (!state.eligible.has(key) || state.omitFromPrompt?.has(state.eligible.get(key)!.meta.id)) fail('Wiki navigation selected an unavailable page');
     return response.keys;
   }
 
@@ -718,6 +727,25 @@ export class WikiEngine {
     const { blocked, report } = await projectChecks(this.port.project && { ...this.port.project, mode: 'enforce' }, [...state.eligible.values()], evidence, state.project);
     state.notice = projectNotice(report);
     const changed = new Set(report.checks.filter(c => c.status === 'changed' || c.status === 'missing').map(c => c.id));
+    if (state.ordinaryOnly) {
+      const old = olderExternalReferences(state.evidence.values());
+      if (state.sourceIds.some(id => old.has(state.evidence.get(id)?.path ?? ''))) fail('Maintenance source changed');
+      for (const page of state.eligible.values()) if (page.meta.evidence.some(path => old.has(path))) {
+        changed.add(page.meta.id);
+        blocked.add(page.meta.id);
+      }
+      // A previous analysis can also rely on an obsolete page indirectly.
+      let more = true;
+      while (more) {
+        more = false;
+        for (const page of state.eligible.values()) {
+          if (blocked.has(page.meta.id)) continue;
+          if ([...page.meta.links,...Object.keys(page.meta.dependencies)].some(k => blocked.has(state.eligible.get(k)?.meta.id ?? ''))) {
+            blocked.add(page.meta.id); more = true;
+          }
+        }
+      }
+    }
     state.changed = new Set([...state.eligible].filter(([, p]) => changed.has(p.meta.id)).map(([key]) => key));
     for (const [key, page] of state.eligible) if (blocked.has(page.meta.id)) state.eligible.delete(key);
   }
@@ -737,6 +765,7 @@ export class WikiEngine {
     const current = await this.port.readSnapshot(state.permission, async () => {
       const current = await this.load(state.permission, false, state.selection);
       current.sourceIds = state.sourceIds;
+      if (state.ordinaryOnly) current.ordinaryOnly = true;
       if (state.screened) await this.screenProject(current, state.project);
       this.assertConfig(current, sha256(stable(state.config)));
       this.assertSnapshot(current, this.snapshot(state));
@@ -768,6 +797,7 @@ export class WikiEngine {
     const observedKeys = unique([...contextKeys, ...state.eligible.keys()]);
     const expanded = this.expandDependentDrafts(state, pages);
     const payload = { version: 1 as const, vaultId: state.config.vaultId,
+      ...(state.ordinaryOnly && { ordinaryOnly: true as const }),
       ...(state.project && { project: { projectId: state.project.projectId, commit: state.project.commit } }), kind, pages: expanded, contextKeys: observedKeys, sourceIds, snapshot: this.snapshot(state), configHash: sha256(stable(state.config)), ruleIds: Object.keys(ruleVersions(state)), ...this.planManifest(state, expanded, observedKeys, sourceIds), ...(receiptId ? { receiptId } : {}), ...(query ? { query } : {}), ...(merge ? { merge } : {}), ...(integration ? { integration } : {}) };
     const unsigned = { ...payload, ...(integration ? { receiptId: integrationReceiptId(payload) } : {}) };
     if (integration) assertWikiIntegrationPlanSize({ ...unsigned, proof: '0'.repeat(64) });

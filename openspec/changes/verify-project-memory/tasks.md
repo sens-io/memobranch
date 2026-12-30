@@ -8,7 +8,7 @@
 - [x] Run project cases, compare snapshots and inspect the impact of pending Wiki changes without applying them.
 
 ## 4. Maintain knowledge
-- [ ] Group changes and affected questions, review differences, defer or dismiss, and prepare updates for human review.
+- [x] Group changes and affected questions, review differences, defer or dismiss, and prepare updates for human review.
 
 ## 5. Budget context
 - [ ] Provide on-demand context levels and explanations for omitted or unavailable records, with checked expansion.

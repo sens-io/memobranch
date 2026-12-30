@@ -373,6 +373,12 @@ async function main(): Promise<void> {
       else throw new Error('Use project status or project review --file FILE');
       return;
     }
+    case 'inbox': {
+      if (parsed.positionals.length === 1 && parsed.positionals[0] === 'list') print(await vault.projectImpact({ action:'list' }));
+      else if (!parsed.positionals.length) print(await vault.projectImpact(await readImportPreview(requiredFlag(parsed,'file'))));
+      else throw new Error('Use inbox list or inbox --file ACTION.json');
+      return;
+    }
     case 'check-memory': {
       const ci = flagBoolean(parsed,'ci');
       try {
@@ -964,6 +970,7 @@ Usage:
     Validation requires a trusted host library callback; export returns files as JSON, never installs or executes.
   amem memory at <ISO> [--key KEY] [--include-unknown] [--offset N] [--limit N]
   amem memory validity <memory-id> --from ISO|unknown --until ISO|unknown --expected-revision N --confirm
+  amem inbox list | inbox --file ACTION.json
   amem check-memory --file SUITE.json [--baseline SNAPSHOT.json] [--plan PLAN.json] [--ci | --snapshot]
   amem handoff save --file TASK.json --confirm | handoff list | handoff resume ID | handoff discard ID --confirm
   amem branch --file ACTION.json

@@ -97,6 +97,7 @@ export interface WikiReceiptMeta {
 }
 
 export interface WikiPlan {
+  ordinaryOnly?: true | undefined;
   project?: { projectId: string; commit: string } | undefined;
   version: 1;
   vaultId: string;
@@ -152,6 +153,7 @@ export interface WikiCitation {
 }
 
 export interface WikiQueryResult {
+  ordinaryOnly?: true | undefined;
   project?: WikiPlan['project'];
   answer: string;
   citations: WikiCitation[];

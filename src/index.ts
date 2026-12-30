@@ -46,3 +46,4 @@ export { openProject, projectFromEnv } from './git-project.js';
 export type { GitProject, ProjectDecision, ProjectReport, ProjectReview } from './git-project.js';
 export { handoffAction, type HandoffAction } from './handoff.js';
 export { projectSuite, projectCheckInput, type ProjectCheck } from './project-check.js';
+export { impactAction, type ImpactAction } from './project-impact.js';

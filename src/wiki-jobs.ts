@@ -1,3 +1,4 @@
+import { gitCommit } from './git-project.js';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { z } from 'zod';
@@ -18,6 +19,7 @@ const status = z.enum(['queued', 'running', 'ready', 'duplicate', 'failed', 'can
 const stage = z.enum(['queued', 'compiling', 'validating', 'finished']);
 const date = z.string().datetime({ offset: true });
 const jobSchema = z.object({ version: z.literal(1), id: wikiJobIdSchema, vaultId: z.string().min(1).max(200), tenantId: z.string().min(1).max(200),
+  maintenance: z.object({ projectId: z.string().regex(/^[a-f0-9]{64}$/), commit:gitCommit }).strict().optional(),
   ownerId: z.string().min(1).max(200), ceiling: ceilingSchema, evidenceIds, maxPages: z.number().int().min(1).max(40),
   status, stage, attempts: z.number().int().min(0).max(3), createdAt: date, updatedAt: date, startedAt: date.nullable(),
   finishedAt: date.nullable(), cancelRequested: z.boolean(), claim: z.object({ token: z.string().uuid(), pid: z.number().int().positive() }).strict().nullable(),
@@ -36,7 +38,7 @@ interface Port {
   config(): Promise<VaultConfig>;
   locked<T>(action: () => Promise<T>): Promise<T>;
   evidence(ids: string[], ceiling: WikiJobCeiling): Promise<void>;
-  compile(input: WikiJobInput, ceiling: WikiJobCeiling): Promise<{ duplicate: boolean; plan: WikiPlan | null }>;
+  compile(input: WikiJobInput, ceiling: WikiJobCeiling, maintenance?: Job['maintenance']): Promise<{ duplicate: boolean; plan: WikiPlan | null }>;
   preview(plan: WikiPlan, ceiling: WikiJobCeiling): Promise<WikiPreview>;
   apply(plan: WikiPlan, ceiling: WikiJobCeiling): Promise<{ pageIds: string[]; commit: string | null }>;
 }
@@ -69,7 +71,7 @@ export class WikiJobs {
     for (const scope of ceiling.scopes) authorize(this.port.principal, 'read', { scope, sensitivity: ceiling.maxSensitivity });
   }
 
-  async enqueue(input: WikiJobInput): Promise<WikiJobStatus> {
+  async enqueue(input: WikiJobInput, maintenance?: Job['maintenance']): Promise<WikiJobStatus> {
     await this.authorize(true);
     const validation = z.object({ evidenceIds, maxPages: z.number().int().min(1).max(40).optional() }).strict().safeParse(input);
     if (!validation.success) throw invalid();
@@ -77,10 +79,20 @@ export class WikiJobs {
     return this.port.locked(async () => {
       const config = await this.authorize(true);
       if ((await this.store.ids()).length >= 100) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Remove completed Wiki jobs before enqueueing more');
-      const ceiling = ceilingSchema.parse({ scopes: [...new Set(this.port.principal.scopes)], maxSensitivity: this.port.principal.maxSensitivity });
+      const maxSensitivity = maintenance && this.port.principal.maxSensitivity !== 'public' ? 'internal' : this.port.principal.maxSensitivity;
+      const ceiling = ceilingSchema.parse({ scopes: [...new Set(this.port.principal.scopes)], maxSensitivity });
+      if (maintenance) {
+        for (const job of await this.list()) {
+          if (!['queued', 'running', 'ready'].includes(job.status)) continue;
+          const item = await this.owned(job.id);
+          if (item.maintenance?.projectId === maintenance.projectId && item.maintenance.commit === maintenance.commit &&
+              item.evidenceIds.length === 1 && item.evidenceIds[0] === parsed.evidenceIds[0] &&
+              JSON.stringify(item.ceiling) === JSON.stringify(ceiling)) return job;
+        }
+      }
       await this.port.evidence(parsed.evidenceIds, ceiling);
       const timestamp = nowIso();
-      const job: Job = { version: 1, id: `wj-${randomUUID().replaceAll('-', '')}`, vaultId: config.vaultId, tenantId: config.tenantId,
+      const job: Job = { ...(maintenance && { maintenance }), version: 1, id: `wj-${randomUUID().replaceAll('-', '')}`, vaultId: config.vaultId, tenantId: config.tenantId,
         ownerId: this.port.principal.id, ceiling, evidenceIds: [...parsed.evidenceIds].sort(), maxPages: parsed.maxPages ?? 20,
         status: 'queued', stage: 'queued', attempts: 0, createdAt: timestamp, updatedAt: timestamp, startedAt: null, finishedAt: null,
         cancelRequested: false, claim: null, error: null, plan: null };
@@ -221,7 +233,7 @@ export class WikiJobs {
         let result: Awaited<ReturnType<Port['compile']>> | null = null;
         let failure: unknown;
         try {
-          result = await this.port.compile({ evidenceIds: active.evidenceIds, maxPages: active.maxPages }, active.ceiling);
+          result = await this.port.compile({ evidenceIds: active.evidenceIds, maxPages: active.maxPages }, active.ceiling, active.maintenance);
           throwIfCancelled();
           await this.port.locked(async () => {
             const current = await this.owned(active.id);
@@ -314,7 +326,7 @@ export class WikiJobs {
 export async function invalidateWikiJobPlans(root: string, encryption: EncryptionManager): Promise<void> {
   // Legacy atomic-memory operations support a vault-directory alias. Resolve
   // that already-authorized vault for cache cleanup; public job paths stay strict.
-  for (const directory of ['memory-branches', 'handoffs'] as const) {
+  for (const directory of ['memory-branches', 'handoffs', 'project-inbox'] as const) {
     const cache = new WikiJobStore(await realpath(root), encryption, directory);
     for (const id of await cache.ids()) await cache.remove(id);
   }

@@ -1,3 +1,4 @@
+import { projectImpact } from './project-impact.js';
 import { checkMemory } from './project-check.js';
 import { handoff } from './handoff.js';
 import { checkReferences, openProject, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectSnapshot, type ProjectPage } from './git-project.js';
@@ -138,7 +139,7 @@ export class MemoryVault {
       catalogMatches: () => this.wikiCatalogMatches(),
       sign: (value) => new WikiProof(this.root).sign(value),
       verify: (value, proof) => new WikiProof(this.root).verify(value, proof),
-      write: (document) => this.writeDocument(document),
+      write: (document, ordinaryOnly) => this.writeDocument(document, ordinaryOnly),
       log: async (operation, pageIds) => {
         const parentCommit = (await this.git.run(['rev-parse', 'HEAD'])).trim();
         // Opaque identities only: this globally visible journal must not expose logical keys.
@@ -588,7 +589,16 @@ export class MemoryVault {
         const available = new Set(records.filter(record => record.meta.type === 'evidence').map(record => record.meta.id));
         if (ids.some(id => !available.has(id))) throw new AgentMemoryError('NOT_FOUND', 'Wiki job source is unavailable');
       },
-      compile: async (input, ceiling) => (await bound(ceiling)).wikiIngest({ ...input, apply: false }),
+      compile: async (input, ceiling, maintenance) => {
+        const restricted = await bound(ceiling);
+        if (!maintenance) return restricted.wikiIngest({ ...input, apply: false });
+        if (!restricted.project) projectError();
+        const project = await openProject(restricted.project);
+        if (project.projectId !== maintenance.projectId || project.commit !== maintenance.commit) projectError();
+        const result = await restricted.wikiEngine().ingest(input, true);
+        await project.validate();
+        return result;
+      },
       preview: async (plan, ceiling) => {
         const restricted = await bound(ceiling);
         // Jobs already hold this instance's settled read. Reuse that real
@@ -1431,6 +1441,13 @@ export class MemoryVault {
 
   async recall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean } = {}): Promise<RecallResult> {
     return this.executeRecall(query, options);
+  }
+
+  async projectImpact(input: unknown) {
+    return projectImpact(this, this.wikiEngine(), this.wikiJobsEngine(), input, async () => ({
+      pages: await this.wikiEngine().referencePages({}),
+      evidence: await this.readDirectory<EvidenceMeta>('evidence', 'read', {}),
+    }));
   }
 
   async projectCheck(input: unknown) {
@@ -2366,7 +2383,7 @@ export class MemoryVault {
     }
   }
 
-  private async writeDocument<T extends object>(document: MarkdownDocument<T>): Promise<void> {
+  private async writeDocument<T extends object>(document: MarkdownDocument<T>, ordinaryOnly = false): Promise<void> {
     throwIfCancelled();
     const sensitivity = sensitivityOf(document.meta as Record<string, unknown>);
     const scope = scopeOf(document.meta as Record<string, unknown>);
@@ -2377,7 +2394,7 @@ export class MemoryVault {
     // Semantic Wiki identities are global even when the caller's catalog is
     // filtered. A hidden existing target is not a new writable page. Reauthorize
     // its current envelope and authenticated metadata under the writer lock.
-    if (wikiWrite && existsSync(oldPath)) await this.readDocument(document.path, this.activePermission ?? 'write');
+    if (wikiWrite && existsSync(oldPath)) await this.readDocument(document.path, this.activePermission ?? 'write', ordinaryOnly ? {} : undefined);
     const retainWikiEncryption = wikiWrite && existsSync(oldPath)
       && isEncryptedEnvelope(parseMarkdown<Record<string, unknown>>(await readFile(oldPath, 'utf8')).meta);
     const serialized = config.policy.requireEncryptionFor.includes(sensitivity) || retainWikiEncryption

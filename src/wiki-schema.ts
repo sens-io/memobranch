@@ -45,6 +45,7 @@ export const wikiRulesMetaSchema = z.object({ ...common, id: rulesId, type: z.li
 export const wikiReceiptMetaSchema = z.object({ ...common, id: receiptId, type: z.literal('wiki-receipt'), signature: digest, proof: digest, planHash: digest, sourceIds: uniqueArray(evidenceId).min(1), pageKeys: uniqueArray(key).min(1), operation: z.literal('integrate').optional() }).strict();
 
 export const wikiPlanSchema = z.object({
+  ordinaryOnly: z.literal(true).optional(),
   project: z.object({ projectId: digest, commit: gitCommit }).strict().optional(),
   version: z.literal(1), vaultId: clean(200), kind: z.enum(['compile', 'file', 'repair', 'merge', 'integrate']), sourceIds: uniqueArray(evidenceId),
   snapshot, configHash: digest, contextKeys: uniqueArray(key), ruleIds: uniqueArray(effectiveRuleId), pages: z.array(wikiPageDraftSchema).min(1).max(40), receiptId: receiptId.optional(), proof: digest,
@@ -60,6 +61,7 @@ export const wikiPlanSchema = z.object({
     && plan.pages.some(page => page.key === plan.integration!.key && page.pageType !== 'source')), 'Invalid manual plan envelope');
 
 export const wikiQueryResultSchema = z.object({
+  ordinaryOnly: z.literal(true).optional(),
   project: z.object({ projectId: digest, commit: gitCommit }).strict().optional(),
   answer: body, question: z.string().trim().min(1).max(100_000), uncertainty: uniqueArray(clean(4000)), snapshot, configHash: digest, ruleIds: uniqueArray(effectiveRuleId), ruleVersions: record(effectiveRuleId, revision, 100), generation, proof: digest,
   citations: z.array(z.object({

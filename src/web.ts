@@ -1,3 +1,4 @@
+import { impactAction } from './project-impact.js';
 import { projectCheckInput } from './project-check.js';
 import { handoffAction } from './handoff.js';
 import { projectAction } from './git-project.js';
@@ -46,6 +47,7 @@ function route<T>(permission: Permission, schema: z.ZodType<T>, action: (vault: 
 
 const routes: Record<string, Route> = {
   handoff: route('read', handoffAction, (vault, request) => vault.handoff(request)),
+  inbox: route('read', impactAction, (vault,input) => vault.projectImpact(input)),
   'project-check': route('read', projectCheckInput, (vault, input) => vault.projectCheck(input)),
   'project-status': route('read', empty, vault => vault.projectStatus()),
   'project-review': route('review', projectAction, (vault, input) => vault.reviewProject(input)),
@@ -297,7 +299,7 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
       });
       // A successful preview must be resubmittable through the same adapter.
       // Fail closed before showing a plan that can never pass its approval route.
-      if (['ingest', 'file', 'lint', 'correct', 'merge-prepare', 'shared-import-prepare', 'integration-prepare'].includes(name)) {
+      if (['ingest', 'file', 'inbox', 'lint', 'correct', 'merge-prepare', 'shared-import-prepare', 'integration-prepare'].includes(name)) {
         const preview = result as { plan?: unknown; plans?: unknown[] };
         for (const plan of preview.plan ? [preview.plan] : preview.plans ?? []) {
           assertReviewBytes({ plan, confirm: true });
