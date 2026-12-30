@@ -1,3 +1,4 @@
+import { handoffAction } from './handoff.js';
 import { projectAction } from './git-project.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -43,6 +44,7 @@ function route<T>(permission: Permission, schema: z.ZodType<T>, action: (vault: 
 }
 
 const routes: Record<string, Route> = {
+  handoff: route('read', handoffAction, (vault, request) => vault.handoff(request)),
   'project-status': route('read', empty, vault => vault.projectStatus()),
   'project-review': route('review', projectAction, (vault, input) => vault.reviewProject(input)),
   recall: route('read', z.object({ query: text, maxCharacters: z.number().int().positive().optional() }).strict(),

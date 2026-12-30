@@ -240,6 +240,18 @@ export class ExperienceEngine {
     }
   }
 
+  /** Verify selected validation evidence without exporting its source or procedure. */
+  async validationSummary(validationId: string) {
+    const doc = await this.port.evidence(parsed(evidenceId, validationId), {});
+    if (!['project','public'].includes(doc.meta.scope) || !['internal','public'].includes(doc.meta.sensitivity)) fail('Select a project or public validation');
+    const report = decoded(reportSchema, doc, REPORT);
+    await this.verify(report);
+    await this.checkPlan(report.plan, {});
+    await this.coverage(report.plan, report.suite);
+    if (doc.meta.scope !== report.plan.scope || doc.meta.sensitivity !== report.plan.sensitivity) fail('Validation scope changed');
+    return { validationId, passed: passing(report), at: report.createdAt, cases: report.results.length, expiresAt: report.plan.expiresAt };
+  }
+
   async export(validationId: string, input: ExperienceSelection & { confirm: boolean }) {
     authorize(this.port.principal, 'review');
     const options = parsed(selectionSchema.extend({ confirm: z.literal(true) }).strict(), input);

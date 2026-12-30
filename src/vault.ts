@@ -1,3 +1,4 @@
+import { handoff } from './handoff.js';
 import { checkReferences, openProject, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectSnapshot, type ProjectPage } from './git-project.js';
 import { memoryBranch } from './memory-branch.js';
 import { inspectGraph, graphInput } from './wiki-graph.js';
@@ -549,6 +550,10 @@ export class MemoryVault {
     const result = await projectChecks(this.project, checked, evidence);
     result.report.checks = result.report.checks.filter(c => targets.has(c.id));
     return result;
+  }
+
+  async handoff(input: unknown) {
+    return handoff(this, input, id => this.experienceEngine().validationSummary(id));
   }
 
   async memoryBranch(input: unknown) {

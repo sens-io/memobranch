@@ -373,6 +373,18 @@ async function main(): Promise<void> {
       else throw new Error('Use project status or project review --file FILE');
       return;
     }
+    case 'handoff': {
+      const [action, id, ...rest] = parsed.positionals;
+      if (action === 'save' && !id) {
+        const payload = await readImportPreview(requiredFlag(parsed, 'file'));
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload) || 'action' in payload || 'confirm' in payload) throw new Error('Expected only task fields');
+        print(await vault.handoff({ ...payload, action, confirm: flagBoolean(parsed, 'confirm') }));
+      } else if (action === 'list' && !id) print(await vault.handoff({ action }));
+      else if (id && !rest.length && (action === 'discard' || action === 'resume')) {
+        print(await vault.handoff({ action, id, ...(action === 'discard' && { confirm: flagBoolean(parsed, 'confirm') }) }));
+      } else throw new Error('Use handoff list, save, resume or discard');
+      return;
+    }
     case 'branch': {
       const file = requiredFlag(parsed, 'file');
       if (file === '-') throw new Error('Branch actions require a local JSON file');
@@ -932,6 +944,7 @@ Usage:
     Validation requires a trusted host library callback; export returns files as JSON, never installs or executes.
   amem memory at <ISO> [--key KEY] [--include-unknown] [--offset N] [--limit N]
   amem memory validity <memory-id> --from ISO|unknown --until ISO|unknown --expected-revision N --confirm
+  amem handoff save --file TASK.json --confirm | handoff list | handoff resume ID | handoff discard ID --confirm
   amem branch --file ACTION.json
   amem doctor | recover | reindex [--semantic] | maintenance
   amem remote set <url> [--name origin] [--branch main] [--push]

@@ -2,7 +2,7 @@
 - [x] Bind committed Git sources and linked worktrees, review version-specific facts and recheck ordinary and Wiki context across clients.
 
 ## 2. Resume tasks
-- [ ] Save, select, verify, resume and remove private time-limited handoffs across authorized actors.
+- [x] Save, select, verify, resume and remove private time-limited handoffs across authorized actors.
 
 ## 3. Check memory behavior
 - [ ] Run project cases, compare snapshots and inspect the impact of pending Wiki changes without applying them.
