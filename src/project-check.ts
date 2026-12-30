@@ -5,7 +5,9 @@ import { throwIfCancelled } from './operation.js';
 import { authorize } from './policy.js';
 import { sha256 } from './utils.js';
 import { WikiProof, stableWikiJson } from './wiki-proof.js';
-import { wikiPlanSchema } from './wiki-schema.js';
+import { wikiPlanSchema, wikiQueryResultSchema } from './wiki-schema.js';
+import { importedWikiCaution, wikiImportArtifactSchema } from './wiki-import-artifact.js';
+import type { WikiPageType } from './wiki-types.js';
 import { generatedLinksMarker } from './wiki.js';
 import type { MemoryVault, RecallResult } from './vault.js';
 
@@ -37,28 +39,66 @@ type Suite = z.infer<typeof projectSuite>;
 
 function invalid(): never { throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid or incompatible project checks'); }
 const norm = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
-function evaluate(item: Suite['cases'][number], result: RecallResult, candidates: RecallResult['wikiPages']): Outcome {
+export type CheckCandidates = Array<RecallResult['wikiPages'][number] & { kind: WikiPageType | 'memory' }>;
+
+// Only remove a recognized machine block. An edited page can have real
+// content between the blocks or after the last one, including on a return.
+function withoutMetadata(text: string, heading: string, schema: z.ZodType) {
+  const marker = '\n\n## ' + heading + '\n\n';
+  const start = text.lastIndexOf(marker);
+  if (start < 0) return text;
+  const match = /^(`{3,})\n([^\n]+)\n\1(?=\n|$)/.exec(text.slice(start + marker.length));
+  if (!match) return text;
+  try {
+    if (!schema.safeParse(JSON.parse(match[2]!)).success) return text;
+  } catch { return text; }
+  return text.slice(0, start) + '\n\n' + text.slice(start + marker.length + match[0].length);
+}
+
+const retainedRevisions = z.array(z.object({ key: z.string().min(1).max(200),
+  revision: z.number().int().positive() }).strict()).min(1).max(50);
+const analysisHeader = '\n\n## Generated analysis\n\nGenerated analysis; not independent raw evidence.\n\n';
+const revisions = /\n\n## Cited revisions\n\n(?:- (?:mem-[a-f0-9]{12,64}|wp-[a-f0-9]{24}) revision [1-9]\d*(?:\n|$))+/;
+
+function claimText(page: CheckCandidates[number]) {
+  if (page.kind === 'memory') {
+    const footer = page.body.lastIndexOf('\n\n## Evidence\n\n');
+    const visible = footer < 0 ? page.body : page.body.slice(0, footer);
+    const conditions = visible.lastIndexOf('\n\n## Applies when\n\n');
+    const body = (conditions < 0 ? visible : visible.slice(0, conditions)).replace(/^# [^\n]*\n\n/, '');
+    return { visible, body };
+  }
+  let visible = page.body.split(generatedLinksMarker)[0]!;
+  if (page.kind === 'source' && visible.startsWith('# Imported compiled Wiki source\n\n' + importedWikiCaution)) {
+    visible = withoutMetadata(visible, 'Origin', wikiImportArtifactSchema.shape.source);
+    visible = withoutMetadata(visible, 'Retained page revisions', retainedRevisions);
+  }
+  if (page.kind === 'query' || page.kind === 'comparison') {
+    const question = /^# [^\n]+\n\n## Question\n\n(`{3,})\n/.exec(visible);
+    if (question) {
+      const prefix = '\n' + question[1] + analysisHeader;
+      const start = visible.indexOf(prefix, question[0].length);
+      if (start < 0) return { visible, body: '' };
+      const split = start + prefix.length;
+      const answer = withoutMetadata(visible.slice(split), 'Generation', wikiQueryResultSchema.shape.generation)
+        .replace(revisions, '\n\n');
+      return { visible: visible.slice(0, split) + answer,
+        body: withoutMetadata(answer, 'Uncertainty', wikiQueryResultSchema.shape.uncertainty) };
+    }
+  }
+  return { visible, body: visible };
+}
+
+function evaluate(item: Suite['cases'][number], result: RecallResult, candidates: CheckCandidates): Outcome {
   // Generated paths, timestamps and revision IDs can contain arbitrary
   // substrings (for example the port being tested). Keep user-authored
   // questions and restrictions in forbidden checks, never as required claims.
   const selected = new Set([...result.memories, ...result.wikiPages].map(p => p.id));
   const all = candidates.map(page => {
-    const wiki = page.id.startsWith('wp-');
-    const footer = page.body.lastIndexOf('\n\n## Evidence\n\n');
-    let visible = wiki ? page.body.split(generatedLinksMarker)[0]! : footer < 0 ? page.body : page.body.slice(0, footer);
+    const wiki = page.kind !== 'memory';
+    const { visible, body } = claimText(page);
     const key = !wiki ? page.key : page.key.replace(/:version:[a-f0-9]{24}$/,'')
       .replace(/^(?:source:ev-[a-f0-9]{12,64}|(?:query|comparison):(?:watch:)?[a-f0-9]{24,32})$/, '');
-    let body = wiki ? visible :
-      page.body.replace(/^# [^\n]*\n\n/,'').split('\n\n## Applies when\n\n')[0]!;
-    const analysis = '\n\n## Generated analysis\n\nGenerated analysis; not independent raw evidence.\n\n';
-    const question = /^# [^\n]+\n\n## Question\n\n(`{3,})\n/.exec(body);
-    if (wiki && question && body.includes('\n\n## Cited revisions\n\n')) {
-      const prefix = '\n' + question[1] + analysis;
-      const start = body.indexOf(prefix,question[0].length);
-      const end = body.lastIndexOf('\n\n## Generation\n\n');
-      if (start >= 0 && end > start) visible = body.slice(0, end);
-      body = start >= 0 && end > start ? body.slice(start + prefix.length, end) : '';
-    }
     const history = new Set(result.project?.checks.find(c => c.id === page.id)?.sources
       .filter(s => s.status !== 'current').map(s => s.id));
     return { selected:selected.has(page.id), body:norm(body),
@@ -96,7 +136,7 @@ function summary(results: Outcome[], previous?: Outcome[]) {
     ...(previous && { fixed, regressions }) };
 }
 
-type Recall = (query: string, options: { limit: number; maxCharacters: number }) => Promise<{ result:RecallResult; candidates:RecallResult['wikiPages'] }>;
+type Recall = (query: string, options: { limit: number; maxCharacters: number }) => Promise<{ result:RecallResult; candidates:CheckCandidates }>;
 export async function checkMemory(vault: MemoryVault, input: unknown, preview: (plan?: ProjectCheck['plan']) => Promise<Recall>) {
   const parsed = projectCheckInput.safeParse(input);
   if (!parsed.success) invalid();

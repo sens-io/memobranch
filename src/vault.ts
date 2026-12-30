@@ -2,7 +2,7 @@ import { exchangeDirectory, type BundleDirectoryAction } from './wiki-bundle-dir
 import { wikiBundle } from './wiki-bundle.js';
 import { activeNow, contextBlock, contextSummary, currentDetail, expansionSchema, recordOf, referenceFor, referenceId, unavailable as missingReference } from './context-layers.js';
 import { projectImpact } from './project-impact.js';
-import { checkMemory } from './project-check.js';
+import { checkMemory, type CheckCandidates } from './project-check.js';
 import { handoff } from './handoff.js';
 import { checkReferences, openProject, overlappingReferences, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectSnapshot, type ProjectPage } from './git-project.js';
 import { memoryBranch } from './memory-branch.js';
@@ -1568,7 +1568,7 @@ export class MemoryVault {
     return this.settledRead(() => checkMemory(this, input, async plan => {
       const wiki = plan && await this.wikiEngine().proposedReads(plan);
       return async (query, options) => {
-        const candidates: RecallResult['wikiPages'] = [];
+        const candidates: CheckCandidates = [];
         const result = await this.executeRecall(query, options, undefined, wiki, candidates);
         return { result, candidates };
       };
@@ -1586,7 +1586,7 @@ export class MemoryVault {
     });
   }
 
-  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean; projectWarningCharacters?: number }, decisions?: RecallDecision[], wiki?: WikiEngine, candidates?: RecallResult['wikiPages']): Promise<RecallResult> {
+  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean; projectWarningCharacters?: number }, decisions?: RecallDecision[], wiki?: WikiEngine, candidates?: CheckCandidates): Promise<RecallResult> {
     const requested = options.maxCharacters ?? 12_000;
     if (!Number.isSafeInteger(requested) || requested < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Recall character budget must be a positive integer');
     return this.settledRead(async () => {
@@ -1610,7 +1610,8 @@ export class MemoryVault {
         limited = records.splice(Math.min(limit, config.limits.maxResults));
       } else if (this.project) limited = records.splice(Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
       if (checked?.history.size) for (const item of records) item.record = recordOf(item.document, checked.history);
-      candidates?.push(...records.map(item => item.record));
+      candidates?.push(...records.map(({ record, document }) => ({ ...record,
+        kind: document.meta.type === 'memory' ? 'memory' as const : document.meta.pageType })));
       const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project,history:checked?.history };
       // Automatic clients add a warning only when this same snapshot has drift.
       const reserved = options.projectWarningCharacters ?? 0;

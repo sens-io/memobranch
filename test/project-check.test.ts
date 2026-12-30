@@ -245,3 +245,32 @@ test('generated evidence timestamps and IDs cannot create forbidden port failure
   await vault.wikiApply(plan);
   assert.equal((await cli('check-memory','--file',suite,'--ci')).current.failed,0);
 });
+
+test('project checks keep answer edits after machine-written archive details through a bundle return',async t=>{
+  const { vault,capture }=await projectFixture(t);
+  const id=String((await capture()).meta.id);
+  await vault.wikiIngest({evidenceIds:[id],apply:true});
+  const answer=await vault.wikiQuery('AtlasProbe');
+  const {plan}=await vault.wikiFile(answer,{title:'UniqueProbe',apply:true});
+  const selection={action:'export' as const,keys:[plan.query!.key]};
+  const preview=await vault.wikiBundle(selection);
+  if(preview.status!=='preview') throw Error();
+  const done=await vault.wikiBundle({...selection,approval:preview.approval});
+  if(done.status!=='exported') throw Error();
+  const files={...done.files};
+  const path=Object.keys(files).find(key=>key!=='index.md')!;
+  const marker='<!-- MemoBranch: retained context -->';
+  files[path]=files[path]!.replace(marker,'旧端口 4200\n\n'+marker);
+  const uploaded=await vault.wikiBundle({action:'return',files});
+  if(uploaded.status!=='preview') throw Error();
+  const reviewed=await vault.wikiBundle({action:'return',files,approval:uploaded.approval});
+  if(reviewed.status!=='proposed') throw Error();
+  const data=request([{...check,query:'UniqueProbe'},
+    {id:'manual',query:'UniqueProbe',required:[{text:'旧端口 4200'}]},
+    {id:'metadata',query:'UniqueProbe',required:[{text:'4100'}],forbidden:[answer.generation.at,answer.citations[0]!.id]}]);
+  const simulation=await vault.projectCheck({...data,plan:reviewed.plan});
+  assert.deepEqual(simulation.rows.map(row=>row.current),['pass','missing','pass']);
+  assert.deepEqual(simulation.rows.map(row=>row.proposed),['forbidden','pass','pass']);
+  await vault.wikiApply(reviewed.plan);
+  assert.deepEqual((await vault.projectCheck(data)).rows.map(row=>row.current),['forbidden','pass','pass']);
+});
