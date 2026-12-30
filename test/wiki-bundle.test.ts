@@ -919,3 +919,41 @@ test('failed journal removal still reports the saved bundle before recovery', as
   assert.equal(receipt!.evidenceId, retry.evidenceId);
   assert.equal(receipt!.commit, await vaultHead());
 });
+
+test('escaped URL fragments work alongside labels and example text in an export', async (t) => {
+  const example = '\n\n[Fragment](../pages/' + second + '&#35;server)';
+  const { result } = await linked(t, false, '', '', example);
+  assert.ok(result.files[first]!.includes(example.replace('../pages/', '')));
+});
+
+test('an unavailable starting HEAD and a failed commit cannot attach the previous commit to a return', async (t) => {
+  const { v, changes, vaultHead, head } = await linked(t);
+  const preview = await v.wikiBundle({ action: 'return', files: changes });
+  if (preview.status !== 'preview') throw Error();
+  const args = { action: 'return', files: changes, approval: preview.approval };
+  const run = v.git.run.bind(v.git);
+  let blocked = false;
+  v.git.run = async (command, options) => {
+    if (!blocked && command.join(' ') === 'rev-parse --verify HEAD' && options?.allowFailure) {
+      blocked = true;
+      return '';
+    }
+    if (command[0] === 'commit') throw Error('Commit refused before advancing the branch');
+    return run(command, options);
+  };
+  await assert.rejects(v.wikiBundle(args), (error: any) => {
+    assert.ok(blocked);
+    assert.equal(error.safeDetails?.completedBundle, undefined);
+    assert.equal(error.safeDetails?.commitCreated, undefined);
+    assert.equal(error.safeDetails?.commitOutcomeUnknown, true);
+    return true;
+  });
+  v.git.run = run;
+  assert.equal(await vaultHead(), head);
+  await v.recover();
+  const recovered = await vaultHead();
+  assert.notEqual(recovered, head);
+  const retry = await v.wikiBundle(args);
+  assert.equal(retry.status, 'proposed');
+  assert.equal(await vaultHead(), recovered);
+});

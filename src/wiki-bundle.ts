@@ -158,7 +158,7 @@ function portableBody(page: Page) {
   // potential destinations in a second parse, keeping the labels of reference
   // links intact even when they contain the exact same path.
   const marker = 'mb-' + sha256(original).slice(0, 18) + '-';
-  const candidate = /(\](?:\(|:)[ \t\n>]*<?(?:\.\/)*)\.\.\/pages\/(?=wp-[a-f0-9]{24}\.md(?:[?#)\s>]|$))/g;
+  const candidate = /(\](?:\(|:)[ \t\n>]*<?(?:\.\/)*)\.\.\/pages\/(?=wp-[a-f0-9]{24}\.md)/g;
   const marked = original.replace(candidate, (_, before: string, i: number) => before + marker + i + '/');
   const targets = new Set<number>();
   const probe = new Parser().parse(marked).walker();
@@ -166,7 +166,9 @@ function portableBody(page: Page) {
     const node = step.node;
     if (!step.entering || !['link', 'image'].includes(node.type) || !node.destination) continue;
     const path = node.destination.replace(/^(?:\.\/)+/, '');
-    if (path.startsWith(marker)) targets.add(Number(path.slice(marker.length).split('/')[0]));
+    if (path.startsWith(marker) && /^[0-9]+\/wp-[a-f0-9]{24}\.md(?:[?#]|$)/.test(path.slice(marker.length))) {
+      targets.add(Number(path.slice(marker.length).split('/')[0]));
+    }
   }
   const portable = original.replace(candidate, (match, before: string, i: number) =>
     targets.has(i) ? before : match

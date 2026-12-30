@@ -139,7 +139,12 @@ export class GitStore {
         // Keep ready recovery state instead of undoing a possibly durable write.
         throw new AgentMemoryError('GIT_OPERATION_FAILED', 'Git commit outcome is unknown; recovery is required', { commitOutcomeUnknown: true });
       }
-      if (currentHead && currentHead !== originalHead) throw committedGitError(error, currentHead);
+      // An absent starting ref is indistinguishable from a failed baseline
+      // probe. A readable HEAD afterwards could still be the old commit.
+      if (!originalHead || !currentHead) {
+        throw new AgentMemoryError('GIT_OPERATION_FAILED', 'Git commit outcome is unknown; recovery is required', { commitOutcomeUnknown: true });
+      }
+      if (currentHead !== originalHead) throw committedGitError(error, currentHead);
       throw error;
     }
     try {
