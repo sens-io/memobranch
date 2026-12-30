@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { operationSignal } from '../src/operation.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { WikiJobStore } from '../src/wiki-job-store.js';
@@ -844,18 +846,34 @@ test('maintenance retry never joins a stopping worker or an interrupted process'
   const active = await vault.projectImpact(enqueue);
   assert.equal(active.action, 'enqueue');
   const compile = llm.wiki;
-  let reused: string | undefined, retried: string | undefined;
+  let signalReady!: (signal: AbortSignal) => void, release!: () => void;
+  const started = new Promise<AbortSignal>((resolve) => {
+    signalReady = resolve;
+  });
+  const resume = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   llm.wiki = async <T>(op: Parameters<typeof compile>[0], data: object) => {
     if (op === 'compile') {
-      reused = (await peer.wikiRetryJob(original.job.id)).id;
-      await peer.wikiCancelJob(active.job.id);
-      retried = (await peer.wikiRetryJob(original.job.id)).id;
+      signalReady(operationSignal()!);
+      await resume;
     }
     return compile<T>(op, data);
   };
-  assert.equal((await vault.wikiRunJob({ id: active.job.id }))?.status, 'cancelled');
-  assert.equal(reused, active.job.id);
-  assert.equal(retried, original.job.id);
+  const running = vault.wikiRunJob({ id: active.job.id });
+  try {
+    const signal = await Promise.race([started, running.then(() => assert.fail('Worker exited before compile'))]);
+    assert.equal((await peer.wikiRetryJob(original.job.id)).id, active.job.id);
+    await peer.wikiCancelJob(active.job.id);
+    // Let the worker observe cancellation while an independent caller retries.
+    if (!signal.aborted) await once(signal, 'abort', { signal: AbortSignal.timeout(10000) });
+    assert.equal((await peer.wikiRetryJob(original.job.id)).id, original.job.id);
+  } finally {
+    release();
+    llm.wiki = compile;
+    await running;
+  }
+  assert.equal((await running)?.status, 'cancelled');
   assert.equal((await peer.wikiJob(original.job.id)).status, 'queued');
 
   // A worker may exit between recording its claim and handing back a plan.
@@ -878,6 +896,5 @@ test('maintenance retry never joins a stopping worker or an interrupted process'
   assert.equal(fresh.job.status, 'queued');
   assert.equal((await peer.wikiJob(original.job.id)).error?.reason, 'worker-interrupted');
   assert.equal((await peer.wikiRetryJob(original.job.id)).id, fresh.job.id);
-  llm.wiki = compile;
   assert.equal((await vault.wikiRunJob({ id: fresh.job.id }))?.status, 'ready');
 });
