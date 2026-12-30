@@ -33,7 +33,7 @@ MemoBranch keeps long-term memory in a local Markdown Wiki backed by Git. Follow
 With Node.js 20+ and Git installed, start a temporary vault. The first run downloads MemoBranch from npm. No model key is needed.
 
 ```bash
-npx --yes memobranch@1.1.0 demo
+npx --yes memobranch@1.1.1 demo
 ```
 
 1. Open the local URL and enter the token printed in the same terminal.
@@ -58,7 +58,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-To pin this release, use `npm install -g memobranch@1.1.0`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
+To pin this release, use `npm install -g memobranch@1.1.1`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
 
 #### From Source (Development)
 
@@ -412,7 +412,7 @@ The local management console offers a dashboard, authorized memory/evidence brow
 > Available starting with npm version `1.1.0`. Install or upgrade, then start the console:
 
 ```bash
-npm install -g memobranch@1.1.0
+npm install -g memobranch@1.1.1
 memobranch web --root /absolute/path/to/memory-vault --port 0
 ```
 
@@ -433,6 +433,8 @@ Web requests are capped at 1 MiB, except explicit Wiki plan approval, answer fil
 Capture and proposal text follow the configured core character limit within that HTTP byte budget. Management reads and synchronous planning hold the cross-process vault lock so active writes settle before their results become visible. Durable jobs instead release it during model calls and validate again before storing results. Lock waits are bounded and cancellable; long synchronous planning requests may temporarily block writers. Pending recovery blocks content reads, while session and health diagnostics remain available for recovery.
 
 ## 🔌 MCP Integration
+
+From 1.1.1, Registry clients can launch the npm package with the `mcp` subcommand over stdio. Set `AMEM_VAULT` to the absolute path of an initialized vault and `AMEM_TENANT_ID` to its `tenantId`. Access defaults to read-only.
 
 After `npm install -g memobranch`, add the following configuration to an MCP-compatible agent tool. Initialize the vault first (see Quick Start), replace its path with an actual absolute path, and copy its `tenantId` from `agent-memory.json` into `AMEM_TENANT_ID`:
 

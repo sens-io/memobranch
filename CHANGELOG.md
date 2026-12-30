@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- Add MCP Registry metadata and a stdio launcher via the `mcp` subcommand. Existing standalone MCP binaries remain available.
+- Add a separate Glama inspection image with a disposable read-only vault.
+
 ## 1.1.0
 
 ### Try it locally

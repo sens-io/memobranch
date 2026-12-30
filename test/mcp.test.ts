@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -57,6 +57,36 @@ test('MCP server negotiates, lists tools, and calls the vault', async () => {
     const history = await vault.history();
     assert.equal(history[0]?.author, 'Server Test');
     assert.match(await readFile(join(root, '.amem', 'audit.jsonl'), 'utf8'), /"principalId":"server-test"/);
+  } finally {
+    await client.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Registry npm invocation uses the configured vault with read-only access', async () => {
+  const registry = JSON.parse(await readFile('server.json', 'utf8'));
+  const pkg = JSON.parse(await readFile('package.json', 'utf8'));
+  const [entry] = registry.packages;
+  assert.equal(registry.name, pkg.mcpName);
+  assert.equal(registry.version, pkg.version);
+  assert.equal(entry.version, pkg.version);
+  assert.equal(entry.identifier, pkg.name);
+  assert.equal(entry.transport.type, 'stdio');
+  const root = await mkdtemp(join(tmpdir(), 'memobranch-registry-'));
+  const client = new Client({ name: 'registry-test', version: '1.0.0' });
+  try {
+    const vault = new MemoryVault(root);
+    await vault.initialize('registry');
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve(pkg.bin[entry.identifier]), ...entry.packageArguments.map((arg: {value: string}) => arg.value)],
+      env: { AMEM_VAULT: root, AMEM_TENANT_ID: (await vault.config()).tenantId },
+    }));
+    const result = await client.callTool({ name: 'memory_recall', arguments: { query: 'test' } });
+    assert.ok(!result.isError, JSON.stringify(result));
+    const denied = await client.callTool({ name: 'memory_capture', arguments: { content: 'must not write' } });
+    assert.equal(denied.isError, true);
+    assert.match(JSON.stringify(denied.content), /permission|denied/i);
   } finally {
     await client.close();
     await rm(root, { recursive: true, force: true });
