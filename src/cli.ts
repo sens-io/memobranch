@@ -381,7 +381,7 @@ async function main(): Promise<void> {
         if (parsed.positionals.length || (parsed.flags.has('baseline') && !prior) || (parsed.flags.has('plan') && !proposal)) throw new Error('Expected local files');
         const document = proposal ? await readImportPreview(proposal,9 * 1_048_576) : undefined;
         const plan = document && typeof document === 'object' && 'plan' in document ? document.plan : document;
-        const result = await vault.projectCheck({ suite, ...(prior && { baseline:await readImportPreview(prior) }),
+        const result = await vault.projectCheck({ suite, ...(prior && { baseline:await readImportPreview(prior,9 * 1_048_576) }),
           ...(proposal && { plan }) });
         if (ci) print({ current:result.current, ...(result.proposed && { proposed:result.proposed }) });
         else if (flagBoolean(parsed,'snapshot')) print(result.baseline);

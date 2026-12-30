@@ -45,8 +45,12 @@ function evaluate(item: Suite['cases'][number], result: RecallResult, candidates
     let body = page.id.startsWith('wp-') ? page.body.split(generatedLinksMarker)[0]! :
       page.body.replace(/^# [^\n]*\n\n/,'').split('\n\n## Applies when\n\n')[0]!;
     const analysis = '\n\n## Generated analysis\n\nGenerated analysis; not independent raw evidence.\n\n';
-    if (body.includes(analysis) && body.includes('\n\n## Cited revisions\n\n')) {
-      body = body.slice(body.indexOf(analysis) + analysis.length, body.lastIndexOf('\n\n## Generation\n\n'));
+    const question = /^# [^\n]+\n\n## Question\n\n(`{3,})\n/.exec(body);
+    if (question && body.includes('\n\n## Cited revisions\n\n')) {
+      const prefix = '\n' + question[1] + analysis;
+      const start = body.indexOf(prefix,question[0].length);
+      const end = body.lastIndexOf('\n\n## Generation\n\n');
+      body = start >= 0 && end > start ? body.slice(start + prefix.length, end) : '';
     }
     const history = new Set(result.project?.checks.find(c => c.id === page.id)?.sources
       .filter(s => s.status !== 'current').map(s => s.id));

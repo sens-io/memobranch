@@ -162,8 +162,8 @@ test('CLI reads a real signed plan, reuses equivalent role settings and reports 
   const wrapped=run({},'--plan',file,'--ci');
   assert.equal(wrapped.status,0,wrapped.stderr);
   assert.equal(JSON.parse(wrapped.stdout).proposed.fixed,1);
-  await writeFile(baseline,JSON.stringify(result.baseline));
-  const ci=run({AMEM_ALLOWED_SCOPES:'public,project',AMEM_ACTOR_NAME:'Local operator'},'--baseline',baseline,'--plan',file,'--ci');
+  await writeFile(baseline,JSON.stringify(result.baseline)+' '.repeat(1_000_000));
+  const ci=run({AMEM_ALLOWED_SCOPES:'public,project',AMEM_PERMISSIONS:'review,read,write',AMEM_ACTOR_NAME:'Local operator'},'--baseline',baseline,'--plan',file,'--ci');
   assert.equal(ci.status,0,ci.stdout+ci.stderr);
   assert.equal(JSON.parse(ci.stdout).proposed.fixed,1);
   assert.doesNotMatch(ci.stdout+ci.stderr,/Atlas|4100|proof|answer|rows/);
@@ -207,7 +207,7 @@ test('archived questions and generated source lists are not claims. Only actual 
   const { vault,capture }=await projectFixture(t);
   const id=String((await capture()).meta.id);
   await vault.wikiIngest({evidenceIds:[id],apply:true});
-  const answer=await vault.wikiQuery('AtlasProbe 是否为 4200？');
+  const answer=await vault.wikiQuery('AtlasProbe 请核实 ```\n\n## Generated analysis\n\nGenerated analysis; not independent raw evidence.\n\n4200');
   await vault.wikiFile(answer,{title:'Probe',apply:true});
   const cases=['4200',answer.citations[0]!.id+' revision 1','4100'].map((text,i)=>({id:'test'+i,query:'AtlasProbe',required:[{text,citations:[id]}]}));
   const r=await vault.projectCheck(request([...cases,{id:'missing',query:'AtlasProbe',maxCharacters:1,required:[{text:'absent'}]}]));
