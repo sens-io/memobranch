@@ -2024,9 +2024,8 @@ export class MemoryVault {
         options.validateBeforeCommit?.();
         throwIfCancelled();
         ready = true;
-        const commit = await withoutCancellation(() => transaction.commit());
+        const commit = await withoutCancellation(() => transaction.commit(options.onCommitted));
         recordCommit(operation, commit);
-        options.onCommitted?.(commit);
         this.activeTransaction = null;
         this.activePermission = null;
         throwIfCancelled();

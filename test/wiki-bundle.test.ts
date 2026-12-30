@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { mkdir, readdir, readFile, lstat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, lstat, rename, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { startWebServer } from '../src/web.js';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
@@ -833,3 +833,89 @@ test(
     assert.equal((await v.wikiBundle({ action: 'return', files })).status, 'preview');
   }
 );
+
+test('portable reference links retain a path used as their label, in code and as a real destination', async (t) => {
+  const path = '../pages/' + second;
+  const ref = '[Guide][' + path + ']\n\n[' + path + ']: ';
+  const sample = '\n\n`[' + path + ']: ' + path + '`\n\n';
+  const { v, changes, result } = await linked(t, false, '', '', sample + ref + path + '#server');
+  const expected = sample + ref + second + '#server';
+  assert.ok(result.files[first]!.includes(expected));
+  const edited = await returnPlan(v, changes);
+  await v.wikiApply(edited.plan);
+  assert.ok((await v.get(wikiPageId(main))).body.includes(expected));
+});
+
+for (const failure of ['head', 'hook', 'unknown'] as const) {
+  test('bundle receipt follows the confirmed Git outcome on ' + failure + ' failure', async (t) => {
+    const { v, changes, vaultHead } = await linked(t);
+    const preview = await v.wikiBundle({ action: 'return', files: changes });
+    if (preview.status !== 'preview') throw Error();
+    const args = { action: 'return', files: changes, approval: preview.approval };
+    const run = v.git.run.bind(v.git);
+    let committed = false;
+    v.git.run = async (command, options) => {
+      if (committed && command[0] === 'rev-parse' && failure !== 'hook') throw new Error('Cannot read HEAD');
+      const result = await run(command, options);
+      if (command[0] === 'commit') {
+        committed = true;
+        if (failure !== 'head') throw new Error('Post-commit hook timed out');
+      }
+      return result;
+    };
+    let receipt: { evidenceId: string; commit: string | null } | undefined;
+    await assert.rejects(v.wikiBundle(args), (error: any) => {
+      receipt = error.safeDetails?.completedBundle;
+      if (failure === 'unknown') {
+        assert.equal(error.safeDetails?.commitOutcomeUnknown, true);
+        assert.equal(receipt, undefined);
+      } else {
+        assert.equal(error.safeDetails?.commitCreated, true);
+        assert.ok(receipt?.evidenceId);
+      }
+      return true;
+    });
+    v.git.run = run;
+    const actual = await vaultHead();
+    await v.recover();
+    const retry = await v.wikiBundle(args);
+    if (retry.status !== 'proposed') throw Error();
+    if (failure !== 'unknown') {
+      assert.equal(receipt!.commit, failure === 'head' ? null : actual);
+      assert.equal(receipt!.evidenceId, retry.evidenceId);
+    }
+    assert.equal(await vaultHead(), actual);
+  });
+}
+
+test('failed journal removal still reports the saved bundle before recovery', async (t) => {
+  const { v, changes, vaultHead } = await linked(t);
+  const preview = await v.wikiBundle({ action: 'return', files: changes });
+  if (preview.status !== 'preview') throw Error();
+  const args = { action: 'return', files: changes, approval: preview.approval };
+  const commit = v.git.commit.bind(v.git);
+  let file = '';
+  const hook = t.mock.method(v.git, 'commit', async (...parts: Parameters<typeof commit>) => {
+    const result = await commit(...parts);
+    const dir = join(v.root, '.amem', 'transactions');
+    file = join(dir, (await readdir(dir))[0]!);
+    await rename(file, file + '.saved');
+    await mkdir(file);
+    return result;
+  });
+  let receipt: { evidenceId: string; commit: string } | undefined;
+  await assert.rejects(v.wikiBundle(args), (error: any) => {
+    receipt = error.safeDetails?.completedBundle;
+    assert.ok(receipt?.evidenceId);
+    return true;
+  });
+  hook.mock.restore();
+  await rmdir(file);
+  await rename(file + '.saved', file);
+  assert.equal(receipt!.commit, await vaultHead());
+  await v.recover();
+  const retry = await v.wikiBundle(args);
+  if (retry.status !== 'proposed') throw Error();
+  assert.equal(receipt!.evidenceId, retry.evidenceId);
+  assert.equal(receipt!.commit, await vaultHead());
+});

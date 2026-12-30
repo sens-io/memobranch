@@ -139,7 +139,7 @@ export class VaultTransaction {
     await restoreRemote(this.git, name, url);
   }
 
-  async commit(): Promise<string | null> {
+  async commit(onCommitted?: (commit: string | null) => void): Promise<string | null> {
     this.manifest.phase = 'ready';
     this.manifest.indexResetPending = true;
     await this.persist();
@@ -147,11 +147,17 @@ export class VaultTransaction {
     try {
       commit = await this.git.commit(this.manifest.message, this.manifest.actor, Object.keys(this.manifest.writes));
     } catch (error) {
-      if (error instanceof AgentMemoryError && error.safeDetails?.commitCreated === true) this.committed = true;
+      if (error instanceof AgentMemoryError && error.safeDetails?.commitCreated === true) {
+        this.committed = true;
+        // The ref advanced even if the follow-up HEAD read or a Git hook failed.
+        const id = error.safeDetails.commit;
+        onCommitted?.(typeof id === 'string' ? id : null);
+      }
       if (error instanceof AgentMemoryError && error.safeDetails?.commitOutcomeUnknown === true) this.uncertainCommit = true;
       throw error;
     }
     this.committed = true;
+    onCommitted?.(commit);
     await rm(this.manifestPath, { force: true });
     return commit;
   }

@@ -155,10 +155,11 @@ function portableBody(page: Page) {
   }
   if (!changed) return original;
   // CommonMark exposes destinations but no offsets for inline links. Label
-  // occurrences in a second parse to identify which ones are actual targets.
+  // potential destinations in a second parse, keeping the labels of reference
+  // links intact even when they contain the exact same path.
   const marker = 'mb-' + sha256(original).slice(0, 18) + '-';
-  const candidate = /\.\.\/pages\/(?=wp-[a-f0-9]{24}\.md)/g;
-  const marked = original.replace(candidate, (_, i: number) => marker + i + '/');
+  const candidate = /(\](?:\(|:)[ \t\n>]*<?(?:\.\/)*)\.\.\/pages\/(?=wp-[a-f0-9]{24}\.md(?:[?#)\s>]|$))/g;
+  const marked = original.replace(candidate, (_, before: string, i: number) => before + marker + i + '/');
   const targets = new Set<number>();
   const probe = new Parser().parse(marked).walker();
   while ((step = probe.next())) {
@@ -167,7 +168,9 @@ function portableBody(page: Page) {
     const path = node.destination.replace(/^(?:\.\/)+/, '');
     if (path.startsWith(marker)) targets.add(Number(path.slice(marker.length).split('/')[0]));
   }
-  const portable = original.replace(candidate, (prefix, i: number) => (targets.has(i) ? '' : prefix));
+  const portable = original.replace(candidate, (match, before: string, i: number) =>
+    targets.has(i) ? before : match
+  );
   if (new XmlRenderer().render(document) !== new XmlRenderer().render(new Parser().parse(portable)))
     formatting(
       'link',
