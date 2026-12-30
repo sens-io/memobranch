@@ -387,14 +387,16 @@ Git 安装会通过 `prepare` 构建 TypeScript。pnpm 10 及更新版本需要�
 
 插件根据 `AMEM_PERMISSIONS` 收缩模型可见的工具，而 `MemoryVault` 在执行时再次授权：
 
-| 权限 | 可见工具 |
+| 权限 | 常用工具 |
 | --- | --- |
-| `read` | `memory_context`, `memory_search`, `memory_get`, `memory_version`, `memory_config`, `memory_policy`, `memory_history` |
+| `read` | `memory_recall`, `memory_context`, `memory_expand`, `memory_search`, `memory_get`, `memory_version`, `memory_config`, `memory_policy`, `memory_history` |
 | `write` | `memory_capture`, `memory_propose` |
 | `review` | `memory_consolidate`, `memory_review`, `memory_forget` |
 | `admin` | 全部工具，包括 `memory_erase` |
 | `maintain` | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |
 | `sync` | `memory_remote_status`, `memory_remote_sync` |
+
+本开发分支为插件和 MCP 服务增加了 `memory_expand` 和[私有任务交接](docs/handoff.md)。先绑定 Git 项目，由宿主配置相同的密钥，发送方和接收方都需要读取项目内部资料的权限。使用 `memory_handoff` 查看任务列表，选定任务后再恢复。保存和撤回交接还需要写权限。
 
 所有工具都通过官方 `defineTool` API 声明类型化参数和规范输出。`write`、`review`、`maintain`、`sync` 可以单独授予：操作所需的内部读取使用对应权限，但不会因此开放 `memory_get` 或 `memory_search`。作用域、敏感等级与 tenant 检查保持有效。启用维护自动同步时还需授予 `sync`。
 
@@ -468,13 +470,15 @@ MCP 客户端必须能从 `PATH` 找到 Node.js、Git 和 `memobranch-mcp`。桌
 | 类别 | 工具 |
 | --- | --- |
 | 写入 | `memory_capture`, `memory_propose` |
-| 检索 | `memory_search`, `memory_context`, `memory_get` |
+| 检索 | `memory_recall`, `memory_search`, `memory_context`, `memory_expand`, `memory_get` |
+| 项目交接（开发分支） | [`memory_handoff`](docs/handoff.md) |
+| 经验复核 | [`memory_experience_prepare` 和 `memory_experience_inspect`](docs/validated-experience_CN.md) |
 | 审核 | `memory_consolidate`, `memory_review`, `memory_forget`, `memory_erase` |
 | 运维 | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |
 | Git | `memory_history`, `memory_remote_status`, `memory_remote_sync` |
 | 信息 | `memory_version`, `memory_config`, `memory_policy` |
 
-所有 MCP 错误都使用稳定错误码和 `isError: true` 返回，不暴露堆栈或秘密，也不会终止服务器。建议 Agent 在处理依赖长期上下文的任务前调用 `memory_context`。
+所有 MCP 错误都使用稳定错误码和 `isError: true` 返回，不暴露堆栈或秘密，也不会终止服务器。需要[精简上下文](docs/context-layers.md)时，可将 `memory_recall` 的 `detail` 设为 `auto`。如果结果只包含摘要或索引，请先用同一身份调用 `memory_expand` 阅读完整内容，再决定如何使用。
 
 ## 🌐 远端 Git 同步
 
