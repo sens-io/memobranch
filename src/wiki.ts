@@ -193,11 +193,11 @@ export class WikiEngine {
     authorize(this.port.principal, 'review', { tenantId: config.tenantId });
     await this.verify(plan, 'plan');
     let importedBounds: WikiImportRestrictions[] = [];
-    let validateExchange = () => {};
+    let validateEdit = () => {};
     let duplicate = false;
     const replay = (): string[] => { duplicate = true; return []; };
     const validateSupport = () => {
-      validateExchange();
+      validateEdit();
       if (plan.merge) assertMergeTime(plan.merge);
       if (plan.integration) assertWikiIntegrationTime(plan.integration);
       for (const boundary of importedBounds) assertWikiImportTime(boundary);
@@ -224,12 +224,12 @@ export class WikiEngine {
       this.assertConfig(state, plan.configHash);
       this.assertSnapshot(state, plan.snapshot, plan.kind === 'exchange' ? plan.contextKeys : undefined);
       const pages = await this.prepare(state, plan, 'review');
-      if (plan.kind === 'exchange') {
+      if (plan.kind === 'exchange' || plan.kind === 'repair') {
         const actor = stable(this.port.principal);
-        validateExchange = () => {
-          if (actor !== stable(this.port.principal)) fail('Exchange approver changed');
+        validateEdit = () => {
+          if (actor !== stable(this.port.principal)) fail('Wiki approver changed');
           for (const key of plan.contextKeys) {
-            const item = required(state.eligible.get(key), 'Exchange support unavailable');
+            const item = required(state.eligible.get(key), 'Wiki support unavailable');
             const doc = state.documents.get(item.path);
             authorize(this.port.principal, 'review', { ...item.meta, tenantId: state.config.tenantId });
             if (item.meta.expiresAt && Date.parse(item.meta.expiresAt) <= Date.now() ||
@@ -242,7 +242,7 @@ export class WikiEngine {
             if (meta.expiresAt && Date.parse(meta.expiresAt) <= Date.now()) fail('Edited page expired before approval');
           }
         };
-        validateExchange();
+        validateEdit();
       }
       importedBounds = unique(pages.flatMap(page => page.meta.evidence)).flatMap(path => state.imports.get(path) ?? []);
       const changed = pages.filter((page) => {
@@ -341,7 +341,12 @@ export class WikiEngine {
   async correctionTarget(key: string): Promise<Page> {
     const state = await this.load('read', false, undefined, [key]);
     await this.screenProject(state);
-    return required(state.eligible.get(key), 'Wiki correction target is unavailable');
+    const target = required(state.eligible.get(key), 'Wiki correction target is unavailable');
+    const support = this.relatedKeys(state, [key]);
+    // A return may have narrowed a supporting page since the original approval.
+    // Apply that scope to the correction evidence before it is captured.
+    const labels = restrictions([...support].map(k => required(state.eligible.get(k), 'Correction support unavailable').meta));
+    return { ...target, meta: { ...target.meta, ...labels } };
   }
 
   /** A retained compiled copy supports a human draft; it is never new raw verification. */
@@ -465,7 +470,8 @@ export class WikiEngine {
       }
       pending.push(...page.meta.links,...Object.keys(page.meta.dependencies));
     }
-    const labels = restrictions(selected.map(page=>page.meta));
+    const labels = (edited?: string[]) =>
+      restrictions(selected.filter(page => !edited || edited.includes(page.meta.key)).map(page => page.meta));
     const digest = sha256(stable({vault:state.config, project:state.project && [state.project.projectId,state.project.commit],
       support:[...support.values()].map(p=>state.documents.get(p.path)), evidence:[...evidence.values()].map(s=>s.meta),
       rules:state.rules,keys}));
@@ -514,7 +520,7 @@ export class WikiEngine {
     if (target.meta.revision !== options.expectedRevision) fail('Wiki correction target changed; start a new correction');
     state.sourceIds = [options.evidenceId];
     const source = required(state.evidence.get(options.evidenceId), 'Wiki correction evidence is unavailable');
-    const selected = unique([options.key, ...target.meta.links, ...Object.keys(target.meta.dependencies)]);
+    const selected = unique([options.key, ...target.meta.links, ...Object.keys(target.meta.dependencies), ...(state.correctionKeys ?? [])]);
     const response = checked(draftsSchema, await this.request(state, 'compile', {
       ...this.context(state, selected, [source]),
       correction: { key: options.key, expectedRevision: options.expectedRevision, instruction: source.body,
@@ -699,7 +705,6 @@ export class WikiEngine {
     const documents = tolerant ? scans.flatMap((scan) => scan.documents) : [...await this.port.read('wiki', permission, selection), ...await this.port.read('evidence', permission, selection)];
     const state: State = { sourceIds: [], permission, config, documents: new Map(), pages: new Map(), rules: [], evidence: new Map(), imports: new Map(), receipts: [], eligible: new Map(), issues: scans.flatMap((scan) => scan.errors.map(() => ({ kind: 'invalid-document', message: 'An authorized managed document failed schema or integrity validation; inspect doctor diagnostics.', pageKeys: [], evidenceIds: [], pageVersions: {} }))) };
     if (selection) state.selection = selection;
-    state.correctionKeys = correctionKeys;
     for (const document of documents) {
       state.documents.set(document.path, document);
       const type = document.meta.type;
@@ -723,12 +728,40 @@ export class WikiEngine {
       }
     }
     state.rules.sort((a, b) => a.meta.id.localeCompare(b.meta.id));
+    if (correctionKeys) {
+      // A cycle of stale pages must be reviewable together. Only include peers
+      // on a path back to a repair target, never the entire authorized graph.
+      const related = this.relatedKeys(state, correctionKeys);
+      const repair = new Set(correctionKeys);
+      const reverse = new Map<string, string[]>();
+      for (const key of related) {
+        const meta = state.pages.get(key)?.meta;
+        if (!meta) continue;
+        for (const dependency of [...meta.links, ...Object.keys(meta.dependencies)]) {
+          const parents = reverse.get(dependency) ?? [];
+          parents.push(key);
+          reverse.set(dependency, parents);
+        }
+      }
+      for (const key of repair) for (const parent of reverse.get(key) ?? []) repair.add(parent);
+      state.correctionKeys = [...repair];
+    }
     for (const page of state.pages.values()) {
       const reason = this.ineligible(state, page, new Set());
       if (reason) state.issues.push(issue(reason, 'Page cannot be used until its lifecycle, provenance or dependency problem is resolved', page));
       else state.eligible.set(page.meta.key, page);
     }
     return state;
+  }
+
+  private relatedKeys(state: State, keys: string[]) {
+    const related = new Set(keys);
+    for (const key of related) {
+      const page = state.pages.get(key);
+      if (!page) continue;
+      for (const dependency of [...page.meta.links, ...Object.keys(page.meta.dependencies)]) related.add(dependency);
+    }
+    return related;
   }
 
   private ineligible(state: State, page: Page, visited: Set<string>): string | null {
@@ -760,10 +793,13 @@ export class WikiEngine {
       const linked = state.pages.get(key);
       if (!linked) return 'unavailable-link';
       if ((page.meta.dependencies[key] ?? 0) > linked.meta.revision) return 'invalid-revision';
-      if (!state.correctionKeys?.includes(page.meta.key) && missingReturnedEvidence(page, linked, state.documents)) return 'stale';
+      const pendingReturn = missingReturnedEvidence(page, linked, state.documents);
+      if (pendingReturn && !state.correctionKeys?.includes(page.meta.key)) return 'stale';
       const reason = this.ineligible(state, linked, visited);
       if (reason) return reason;
-      dependencies.push(linked.meta);
+      // A stale target may temporarily have the old label. All input pages
+      // were permission checked. Prepare propagates the new label before review.
+      if (!pendingReturn) dependencies.push(linked.meta);
       if (linked.meta.status === 'conflicted' && page.meta.status !== 'conflicted') return 'invalid-restrictions';
       if (linked.meta.conditions.some((condition) => !page.meta.conditions.includes(condition)) || linked.meta.uncertainty.some((uncertainty) => !page.meta.uncertainty.includes(uncertainty))) return 'invalid-restrictions';
       if (linked.meta.expiresAt && (!page.meta.expiresAt || Date.parse(page.meta.expiresAt) > Date.parse(linked.meta.expiresAt))) return 'invalid-restrictions';
@@ -918,10 +954,7 @@ export class WikiEngine {
     const observed = new Set(contextKeys);
     if (kind === 'exchange') {
       for (const page of expanded) observed.add(page.key);
-      for (const key of observed) {
-        const page = required(state.eligible.get(key), 'Exchange support unavailable');
-        for (const dependency of [...page.meta.links, ...Object.keys(page.meta.dependencies)]) observed.add(dependency);
-      }
+      for (const key of this.relatedKeys(state, [...observed])) observed.add(key);
     } else {
       for (const key of state.eligible.keys()) observed.add(key);
     }

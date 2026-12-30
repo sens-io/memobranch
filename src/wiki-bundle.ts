@@ -255,11 +255,11 @@ export async function wikiBundle(
   selection.sort();
   const prepared = await vault.withReadSnapshot(async () => {
     const current = await engine.bundleSelection(selection);
-    const resource = { ...current.labels, tenantId: current.tenantId };
+    let labels = current.labels();
     const guard = () => {
       if (stableWikiJson(vault.principal) !== identity) invalid('Bundle reader changed');
       current.validate();
-      if (request.action === 'return') authorize(vault.principal, 'write', resource);
+      if (request.action === 'return') authorize(vault.principal, 'write', { ...labels, tenantId: current.tenantId });
     };
     guard();
     const check = async () => {
@@ -270,6 +270,7 @@ export async function wikiBundle(
     const base = render(current, proof);
     const edits = request.action === 'return' ? readEdits(current, base, request.files) : [];
     const changes = edits.map(({ key, body }) => ({ key, body }));
+    if (edits.length) labels = current.labels(edits.map((edit) => edit.key));
     // The evidence document stores JSON, not live Markdown relative to the
     // evidence directory. Escape the link delimiter without changing JSON values.
     const content = stableWikiJson({ kind: 'memobranch-return-v1', base: proof, changes }).replaceAll(
@@ -290,7 +291,7 @@ export async function wikiBundle(
     if (request.approval && request.approval !== approval) stale();
     await check();
     if (request.action === 'export' && request.approval && publish) await publish(base.files, check);
-    return { current, base, check, guard, edits, content, changes, approval, proof };
+    return { current, labels, base, check, guard, edits, content, changes, approval, proof };
   }, 'read');
   const { current, base, guard, check, edits, content, changes, approval, proof } = prepared;
   const summary = { pages: base.pages, notice };
@@ -312,7 +313,7 @@ export async function wikiBundle(
   // Capture cannot be nested under a read lock. Validate again while the writer
   // owns the vault and once more when constructing the signed proposal.
   const saved = await capture(
-    { content, sourceUri: 'urn:memobranch:wiki-return:' + proof, ...current.labels, extract: false },
+    { content, sourceUri: 'urn:memobranch:wiki-return:' + proof, ...prepared.labels, extract: false },
     {
       reuseExistingWithoutCommit: true,
       validate: guard,

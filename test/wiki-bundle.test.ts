@@ -432,65 +432,176 @@ test('different authorized reviewers can approve the same exact edit despite unr
   await assert.rejects(review.wikiPreview(authored.plan), invalid);
 });
 
-test('a private dependent cannot silently retain an old answer after public edits and can be corrected separately', async (t) => {
-  const { v, llm, changes, source } = await linked(t);
-  const privateEvidence = await v.capture({
-    content: 'Restricted runbook',
-    scope: 'project',
-    sensitivity: 'sensitive',
+for (const cycle of [false, true])
+  test('private dependents stay out of recall until explicit review, cycle=' + cycle, async (t) => {
+    const { v, llm, changes, source, expiresAt, vaultHead } = await linked(t);
+    const privateEvidence = await v.capture({
+      content: 'Restricted runbook',
+      scope: 'project',
+      sensitivity: 'sensitive',
+      extract: false,
+    });
+    const target = 'source:' + privateEvidence.evidenceId;
+    const title = 'PrivateAtlas';
+    const draft = (id: string, body: string) => ({
+      key: 'source:' + id,
+      title,
+      pageType: 'source',
+      summary: 'Internal notes',
+      body,
+      evidenceIds: [id],
+      links: [main],
+      status: 'active',
+      conditions: [],
+      uncertainty: [],
+    });
+    llm.wiki = async <T>(op: string, input: object) => {
+      if (op === 'navigate') return { keys: [main] } as T;
+      const id = (input as { sources: { id: string }[] }).sources[0]!.id;
+      const first = draft(id, 'PrivateAtlas port is 4100 for all uses');
+      const second = {
+        ...draft(id, 'PrivateAtlas team notes'),
+        key: 'concept:restricted',
+        pageType: 'concept',
+        links: [target, main],
+      };
+      if (cycle) first.links.push(second.key);
+      return { pages: cycle ? [first, second] : [first] } as T;
+    };
+    await v.wikiIngest({ evidenceIds: [privateEvidence.evidenceId], apply: true });
+    const hasPrivate = async () =>
+      (await v.search('PrivateAtlas', { includeSensitive: true })).some((h) => h.id === wikiPageId(target));
+    assert.equal(await hasPrivate(), true);
+    const received = await returnPlan(v, changes);
+    assert.doesNotMatch(JSON.stringify(received.plan), /PrivateAtlas/);
+    assert.ok(received.plan.contextKeys.includes(source));
+    await v.wikiApply(received.plan);
+    assert.equal(await hasPrivate(), false);
+    assert.ok(!(await v.wikiCatalog()).some((p) => p.key === target));
+    assert.ok((await v.wikiLint()).issues.some((i) => i.kind === 'stale' && i.pageKeys.includes(target)));
+    assert.equal((await v.doctor()).healthy, true);
+    const json = (await v.get(received.evidenceId)).body.split('\n\n').slice(1).join('\n\n');
+    const captured = JSON.parse(json) as { changes: { key: string; body: string }[] };
+    assert.ok(captured.changes.find((c) => c.key === main)!.body.includes('[Guide](' + second + '#server)'));
+    llm.wiki = async <T>(op: string, input: object) => {
+      assert.equal(op, 'compile');
+      const id = (input as { sources: { id: string }[] }).sources[0]!.id;
+      return {
+        pages: [
+          draft(id, 'Correction source'),
+          {
+            ...draft(privateEvidence.evidenceId, 'PrivateAtlas port 4100 applies only to development.'),
+            evidenceIds: [privateEvidence.evidenceId, id],
+          },
+        ],
+      } as T;
+    };
+    const fixed = await v.wikiCorrect(target, 'Use the reviewed development conditions.', { expectedRevision: 1 });
+    assert.equal(await hasPrivate(), false);
+    const affected = (await v.wikiPreview(fixed.plan)).affectedPageKeys;
+    assert.ok(affected.includes(target));
+    assert.equal(affected.includes('concept:restricted'), cycle);
+    if (!cycle) {
+      const start = await vaultHead();
+      const now = Date.now;
+      const internal = v as unknown as { rebuildGenerated(...args: unknown[]): Promise<void> };
+      const original = internal.rebuildGenerated.bind(v);
+      const rebuild = t.mock.method(internal, 'rebuildGenerated', async (...args: unknown[]) => {
+        await original(...args);
+        Date.now = () => Date.parse(expiresAt) + 1;
+      });
+      try {
+        await assert.rejects(v.wikiApply(fixed.plan), /expired before approval/);
+      } finally {
+        Date.now = now;
+        rebuild.mock.restore();
+      }
+      assert.equal(await vaultHead(), start);
+      assert.equal(await hasPrivate(), false);
+    }
+    await v.wikiApply(fixed.plan);
+    assert.equal(await hasPrivate(), true);
+    assert.match((await v.get(wikiPageId(target))).body, /only to development/);
+    if (cycle) assert.equal((await v.get(wikiPageId('concept:restricted'))).meta.revision, 2);
+  });
+
+test('returning a mixed selection uses the edited scope and restores a restricted dependent at the new scope', async (t) => {
+  const { v, project, tenant, llm } = await linked(t);
+  const creator = new MemoryVault(v.root, {
+    project,
+    masterKey,
+    principal: { ...localAdminPrincipal(), id: 'other', tenantId: tenant, scopes: ['user'] },
+    llm,
+  });
+  const extra = await creator.capture({
+    content: 'Personal note',
+    scope: 'user',
+    sensitivity: 'internal',
     extract: false,
   });
-  const target = 'source:' + privateEvidence.evidenceId;
-  const title = 'PrivateAtlas';
-  const draft = (id: string, body: string) => ({
+  const extraKey = 'source:' + extra.evidenceId;
+  const note = (id: string, body: string, links: string[]) => ({
     key: 'source:' + id,
-    title,
+    title: 'Note',
     pageType: 'source',
-    summary: 'Internal notes',
+    summary: 'Note',
     body,
     evidenceIds: [id],
-    links: [main],
+    links,
     status: 'active',
     conditions: [],
     uncertainty: [],
   });
+  llm.wiki = async <T>() => ({ pages: [note(extra.evidenceId, 'Personal use', [])] }) as T;
+  await creator.wikiIngest({ evidenceIds: [extra.evidenceId], apply: true });
+  const restricted = await v.capture({
+    content: 'Private checklist',
+    scope: 'project',
+    sensitivity: 'sensitive',
+    extract: false,
+  });
+  const scoped = new MemoryVault(v.root, {
+    project,
+    masterKey,
+    principal: { ...localAdminPrincipal(), id: 'scoped', tenantId: tenant, scopes: ['project'] },
+    llm,
+  });
+  const target = 'source:' + restricted.evidenceId;
+  llm.wiki = async <T>(op: string) =>
+    (op === 'navigate' ? { keys: [main] } : { pages: [note(restricted.evidenceId, 'Checklist', [main])] }) as T;
+  await scoped.wikiIngest({ evidenceIds: [restricted.evidenceId], apply: true });
+  const exported = await v.wikiBundle({ action: 'export', keys: [...keys, extraKey] });
+  if (exported.status !== 'preview') throw Error();
+  const files = { ...exported.previewFiles! };
+  files[first] = files[first]!.replace('port is 4100', 'default port is 4100');
+  const single = await returnPlan(v, files);
+  assert.equal((await v.get(single.evidenceId)).meta.scope, 'project');
+  files[wikiPageId(extraKey) + '.md'] = files[wikiPageId(extraKey) + '.md']!.replace(
+    'Personal use',
+    'Personal use only'
+  );
+  const saved = await returnPlan(v, files);
+  assert.equal((await v.get(saved.evidenceId)).meta.scope, 'user');
+  await v.wikiApply(saved.plan);
+  assert.equal((await v.get(wikiPageId(main))).meta.scope, 'user');
+  await assert.rejects(scoped.wikiCorrect(target, 'No longer accessible'), invalid);
   llm.wiki = async <T>(op: string, input: object) => {
-    if (op === 'navigate') return { keys: [main] } as T;
-    const id = (input as { sources: { id: string }[] }).sources[0]!.id;
-    return { pages: [draft(id, 'PrivateAtlas port is 4100 for all uses')] } as T;
-  };
-  await v.wikiIngest({ evidenceIds: [privateEvidence.evidenceId], apply: true });
-  const hasPrivate = async () =>
-    (await v.search('PrivateAtlas', { includeSensitive: true })).some((h) => h.id === wikiPageId(target));
-  assert.equal(await hasPrivate(), true);
-  const received = await returnPlan(v, changes);
-  assert.doesNotMatch(JSON.stringify(received.plan), /PrivateAtlas/);
-  assert.ok(received.plan.contextKeys.includes(source));
-  await v.wikiApply(received.plan);
-  assert.equal(await hasPrivate(), false);
-  assert.ok(!(await v.wikiCatalog()).some((p) => p.key === target));
-  assert.ok((await v.wikiLint()).issues.some((i) => i.kind === 'stale' && i.pageKeys.includes(target)));
-  assert.equal((await v.doctor()).healthy, true);
-  const json = (await v.get(received.evidenceId)).body.split('\n\n').slice(1).join('\n\n');
-  const captured = JSON.parse(json) as { changes: { key: string; body: string }[] };
-  assert.ok(captured.changes.find((c) => c.key === main)!.body.includes('[Guide](' + second + '#server)'));
-  llm.wiki = async <T>(op: string, input: object) => {
-    assert.equal(op, 'compile');
     const id = (input as { sources: { id: string }[] }).sources[0]!.id;
     return {
       pages: [
-        draft(id, 'Correction source'),
+        note(id, 'Revised note', []),
         {
-          ...draft(privateEvidence.evidenceId, 'PrivateAtlas port 4100 applies only to development.'),
-          evidenceIds: [privateEvidence.evidenceId, id],
+          ...note(restricted.evidenceId, 'Reviewed private checklist', [main]),
+          evidenceIds: [restricted.evidenceId, id],
         },
       ],
     } as T;
   };
-  const fixed = await v.wikiCorrect(target, 'Use the reviewed development conditions.', { expectedRevision: 1 });
-  assert.equal(await hasPrivate(), false);
-  assert.ok((await v.wikiPreview(fixed.plan)).affectedPageKeys.includes(target));
+  const fixed = await v.wikiCorrect(target, 'Reconfirm use');
+  assert.equal((await v.get(fixed.evidenceId)).meta.scope, 'user');
+  const page = (await v.wikiPreview(fixed.plan)).pages.find((p) => p.key === target)!;
+  assert.equal(page.before?.scope, 'project');
+  assert.equal(page.after.scope, 'user');
   await v.wikiApply(fixed.plan);
-  assert.equal(await hasPrivate(), true);
-  assert.match((await v.get(wikiPageId(target))).body, /only to development/);
+  assert.equal((await v.get(wikiPageId(target))).meta.scope, 'user');
 });
