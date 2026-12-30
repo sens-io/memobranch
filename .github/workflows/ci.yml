@@ -33,7 +33,8 @@ jobs:
             node: 22
             default-branch: master
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # The full suite can take 14 minutes on macOS before the installed-package tests start.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 25 || 15 }}
     env:
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: init.defaultBranch
