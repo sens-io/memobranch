@@ -266,3 +266,103 @@ test('configuration result cap is applied to current versions and changing roles
     return text.length;
   } } }), { code: 'AUTHORIZATION_DENIED' });
 });
+
+test('a repeated entity key keeps both versions with their own links', async t => {
+  const { llm, vault, git, commit, fact, capture } = await projectFixture(t);
+  const original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof llm.wiki>[0], data: object) => {
+    const result = await original<any>(op, data);
+    if (op === 'compile') {
+      const source = result.pages[0];
+      source.links = ['entity:atlas'];
+      result.pages.push({ ...source, key: 'entity:atlas', pageType: 'entity', links: [source.key] });
+    }
+    return result as T;
+  };
+  const compile = async () => vault.wikiIngest({ evidenceIds: [String((await capture()).meta.id)], apply: true });
+  await compile();
+  await git('switch','-qc','new');
+  await commit('guide.md',fact(4200));
+  await compile();
+  const current = await vault.recall('Atlas');
+  assert.equal(current.wikiPages.length, 2);
+  assert.match(current.text,/4200/);
+  assert.doesNotMatch(current.text,/4100/);
+  await git('switch','-q','main');
+  const prior = await vault.recall('Atlas');
+  assert.equal(prior.wikiPages.length, 2);
+  assert.match(prior.text,/4100/);
+  assert.doesNotMatch(prior.text,/4200/);
+});
+
+test('new evidence and a broadened claim supersede paragraph-only Wiki approval', async t => {
+  const { vault, capture, commit, sync, fact, llm } = await projectFixture(t);
+  const head = await commit('guide.md', fact(4100) + '\n\nAtlas release is red.');
+  const a = String((await capture()).meta.id);
+  const { plan } = await vault.wikiIngest({ evidenceIds: [a], apply: true });
+  const first = (await vault.recall('Atlas')).wikiPages[0]!;
+  await vault.reviewProject({ action: 'review', id: first.id, revision: first.revision, sources: [{ id: a, paragraph: 1 }], commit: head, confirm: true });
+  await commit('extra.md','Atlas release schedule.');
+  const b = (await sync()).entries.find(e => e.path === 'extra.md')!.evidenceId!;
+  const original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof llm.wiki>[0], data: object) => {
+    const r = await original<any>(op, data);
+    if (op === 'compile') r.pages.push({ ...plan!.pages[0], body: 'Atlas listens on 4100. The release is red.' });
+    return r as T;
+  };
+  const next = await vault.wikiIngest({ evidenceIds: [b] });
+  const changes = (await vault.wikiPreview(next.plan)).pages.find(p => p.key === first.key)!;
+  assert.equal(changes.after.projectReview?.sources.length, 2);
+  assert.ok(changes.after.projectReview?.sources.every(s => !s.paragraph));
+  await vault.wikiApply(next.plan);
+  assert.equal((await vault.recall('Atlas')).wikiPages.length, 2);
+  await commit('guide.md',fact(4100) + '\n\nAtlas release is green.');
+  assert.doesNotMatch((await vault.recall('Atlas')).text,/red/);
+});
+
+test('answer cannot cross a withdrawal of an indirect supporting page', async t => {
+  const { vault, capture, llm, initial } = await projectFixture(t);
+  const id = String((await capture()).meta.id);
+  await vault.wikiIngest({ evidenceIds: [id], apply: true });
+  await vault.wikiFile(await vault.wikiQuery('Atlas'), { title: 'TaskOctagon', apply: true });
+  const source = (await vault.recall('Atlas')).wikiPages.find(p => p.key === 'source:' + id)!;
+  assert.equal((await vault.recall('TaskOctagon')).wikiPages.length, 1);
+  llm.answer = async () => {
+    await vault.reviewProject({ action: 'review', id: source.id, revision: source.revision, sources: [{id}], commit: initial,
+      historical: true, confirm: true });
+    return 'Invalid after support withdrawal';
+  };
+  await assert.rejects(vault.answer('TaskOctagon'), { code: 'VALIDATION_FAILED' });
+  assert.equal((await vault.recall('TaskOctagon')).text, '');
+});
+
+test('a replacement repository requires a new import for ordinary approval too', async t => {
+  const { vault, propose, source, git, commit, fact, sync } = await projectFixture(t);
+  await vault.approve((await propose(4100)).id);
+  const pending = (await propose(4100)).id;
+  const status = await vault.projectStatus();
+  assert.ok(status.configured && !status.candidates.includes(pending));
+  await rename(source, source + '-prior');
+  await mkdir(source);
+  await git('init','-q','-b','main');
+  await commit('guide.md',fact(4100));
+  assert.equal((await vault.recall('Atlas')).text,'');
+  assert.equal((await sync()).entries[0]?.action,'added');
+});
+
+test('automatic reference text fits complete records and recall receipts can be reused at the cap', async t => {
+  const { fitReferenceText } = await import('../src/git-project.js');
+  const { inspectRecall } = await import('../src/recall-debug.js');
+  const { vault } = await projectFixture(t);
+  const large = JSON.stringify({ body: 'x'.repeat(5870) });
+  assert.equal(fitReferenceText(large,large.length+6,'intro\n',''), 'intro\n' + large);
+  assert.equal(fitReferenceText(large+'\n\nsmall',6000,'a'.repeat(110),'b'.repeat(110)), 'a'.repeat(110)+'b'.repeat(110)+'small');
+  const config = await vault.config();
+  const run = (previous?: unknown) => inspectRecall(vault.root,config,vault.principal,'Atlas',previous,async list => {
+    for (let i=1;i<=1001;i++) list.push({ id: 'a'+i, rank: i, revision: 1, score: 1, baseline: 1, semantic: false, reason: 'limit' });
+  });
+  const receipt = await run();
+  assert.equal(receipt.receipt.decisions.length,1000);
+  assert.equal(receipt.omittedDecisions,1);
+  assert.equal((await run(receipt.receipt)).comparison.length,1000);
+});

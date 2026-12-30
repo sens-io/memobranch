@@ -398,12 +398,24 @@ export class MemoryVault {
           const refs = meta.evidence.map(path => byPath.get(path));
           if (refs.includes(undefined)) continue;
           const git = refs.filter(source => source?.meta.sourceUri?.startsWith('git+file:'));
-          if (git.length === 1 && await snapshot.text(git[0]!.meta.sourceUri!) === sourceBody(git[0]!)) candidates.push(meta.id);
+          if (git.length !== 1 || await snapshot.text(git[0]!.meta.sourceUri!) !== sourceBody(git[0]!)) continue;
+          const prior = pages.filter(({ meta: m }) => m.type === 'memory' && m.scope === meta.scope &&
+            m.kind === meta.kind && normalizeKey(m.key) === normalizeKey(meta.key));
+          if (prior.every(({ meta: m }) => {
+            const evidence = m.evidence.map(p => byPath.get(p)).filter(s => s?.meta.sourceUri?.startsWith('git+file:'));
+            const check = report.checks.find(c => c.id === m.id);
+            return m.status === 'active' && evidence.length === 1 && evidence[0]!.meta.sourceUri === git[0]!.meta.sourceUri &&
+              (check?.status === 'changed' || check?.status === 'historical');
+          })) candidates.push(meta.id);
         }
       }
       await snapshot.validate();
-      const titles = new Map(pages.map(({ meta }) => [meta.id, meta.type === 'memory' ? meta.key : meta.title]));
-      return { configured: true as const, candidates, ...report, checks: report.checks.map(item => ({ ...item, title: titles.get(item.id) })) };
+      const titles = new Map(pages.map(({ meta }) => [meta.id, { title: meta.type === 'memory' ? meta.key : meta.title,
+        reviewable: meta.status === 'active' && meta.evidence.every(path => {
+          const uri = byPath.get(path)?.meta.sourceUri;
+          return !uri?.startsWith('git+file:') || !!snapshot.path(uri);
+        }) }]));
+      return { configured: true as const, candidates, ...report, checks: report.checks.map(item => ({ ...item, ...titles.get(item.id) })) };
     });
   }
 
@@ -1592,6 +1604,7 @@ export class MemoryVault {
         body: memory.body, conditions: [...memory.meta.conditions, ...factValidityConditions(memory.meta)], uncertainty: [],
         evidence: memory.meta.evidence, ...factValidityFields(memory.meta) }) }));
     for (const { record } of recalled) blocks.push({ id: record.id, section: 'retrieved', text: JSON.stringify(record) });
+    const identity = stableWikiJson(this.principal);
     const notice = explain && projectNotice(checked?.report);
     if (notice) blocks.unshift({ id: '@project', section: 'retrieved', text: notice });
     const packed = packContext(blocks, { ...options, maxCharacters: Math.min(options.maxCharacters ?? 12_000, config.limits.maxContextCharacters) });
@@ -1615,7 +1628,10 @@ export class MemoryVault {
             throw new AgentMemoryError('VALIDATION_FAILED', 'Memory context changed or is no longer currently effective; ask again');
           }
         }
+        const confirmed = await this.checkedProject(expected, options);
+        if (expected.some(page => confirmed?.blocked.has(page.meta.id))) projectError();
         await checked?.project?.validate();
+        if (identity !== stableWikiJson(this.principal)) throw new AgentMemoryError('AUTHORIZATION_DENIED', 'Read authority changed');
         assertCurrentTime();
       });
       assertCurrentTime();

@@ -33,7 +33,7 @@ async function projectView(){
    const actions=el('div','actions');actions.append(button('查看记录',()=>openDocument(item.id,()=>navigate('projectView'))));
    for(const ref of item.sources)actions.append(button(ref.id+' · '+names[ref.status]+(ref.match==='paragraph'?' · 段落':''),()=>openDocument(ref.id)));
    row.append(actions);
-   if(can('review')&&item.sources.length){
+   if(can('review')&&item.reviewable&&item.sources.length){
     const detail=el('details');detail.append(el('summary','','审核适用范围'));
     const fields=item.sources.map((s,i)=>['p'+i,s.id+' · 支持段落（从 1 起，留空核对全文，填 0 只保留为旧来源）','text','',undefined,true]);
     fields.push(['history','只保留为历史参考','checkbox',item.status==='historical']);

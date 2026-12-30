@@ -36,6 +36,8 @@ export async function inspectRecall<T>(root: string, config: VaultConfig, princi
   }
   const decisions: RecallDecision[] = [];
   const result = await run(decisions);
+  const omittedDecisions = Math.max(0, decisions.length - 1000);
+  decisions.splice(1000);
   const payload = { kind: 'recall-debug-v1' as const, binding, at: new Date().toISOString(), decisions };
   const proof = await signer.sign(payload);
   throwIfCancelled();
@@ -44,5 +46,5 @@ export async function inspectRecall<T>(root: string, config: VaultConfig, princi
     const old = prior.get(item.id);
     return { current: item, previous: old?.revision === item.revision ? old : null };
   });
-  return { result, receipt: { ...payload, proof }, comparison };
+  return { result, ...(omittedDecisions && { omittedDecisions }), receipt: { ...payload, proof }, comparison };
 }

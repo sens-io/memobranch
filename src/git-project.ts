@@ -87,11 +87,13 @@ export async function openProject(input: GitProject) {
   };
   const projectId = await identity();
   const prefix = 'git+' + pathToFileURL(root + sep).href;
+  const tag = '?project=' + projectId;
   const path = (uri: string) => {
     if (!uri.startsWith(prefix)) return null;
     try {
       const name = relative(root, fileURLToPath(uri.slice(4))).split(sep).join('/');
-      if ('git+' + pathToFileURL(join(root, name)).href !== uri || !relativeFile.safeParse(name).success ||
+      const original = 'git+' + pathToFileURL(join(root, name)).href;
+      if ((original !== uri && original + tag !== uri) || !relativeFile.safeParse(name).success ||
           !/\.(md|markdown|txt)$/i.test(name) || name.split('/').some(part => part.startsWith('.') ||
             ['vendor','node_modules','build','dist','coverage'].includes(part))) return null;
       return name;
@@ -128,7 +130,7 @@ export async function openProject(input: GitProject) {
     if (commit !== await head() || projectId !== await identity() || common !== await repository(worktree) ||
         (worktree !== root && common !== await repository(root))) projectError();
   }
-  return { projectId, root, worktree, commit, prefix, path, blob, text, validate };
+  return { projectId, root, worktree, commit, prefix, tag, path, blob, text, validate };
 }
 export type ProjectSnapshot = Awaited<ReturnType<typeof openProject>>;
 
@@ -148,12 +150,14 @@ export async function checkReferences(record: Reference, evidence: Map<string, E
   const git = refs.filter((s): s is Evidence => !!s?.meta.sourceUri?.startsWith('git+file:'));
   if (!review && (!git.length || !project) && !refs.includes(undefined)) return undefined;
   const result: ProjectDecision = { id: record.id, revision: record.revision, status: 'current', sources: [] };
-  if (!project || refs.includes(undefined) || (review && review.projectId !== project.projectId)) return { ...result, status: 'unverified' };
+  if (!project || refs.includes(undefined)) return { ...result, status: 'unverified' };
+  const unknown = { ...result, status: 'unverified' as const, sources: git.map(s => ({ id: s.meta.id, status: 'unverified' as const })) };
+  if (review && review.projectId !== project.projectId) return unknown;
 
   const selected = new Map(review?.sources.map(s => [s.id, s]));
   if (review && (!selected.size || selected.size !== review.sources.length || [...selected.keys()].some(id => !git.some(s => s.meta.id === id)) ||
       git.some(s => !git.some(active => selected.has(active.meta.id) && active.meta.sourceUri === s.meta.sourceUri)))) {
-    return { ...result, status: 'unverified' };
+    return unknown;
   }
   if (review?.historical) return { ...result, status: 'historical', sources: git.map(s => ({ id: s.meta.id, status: 'historical' as const })) };
   for (const source of git) {
@@ -213,6 +217,18 @@ export async function projectChecks(input: GitProject | undefined, pages: Projec
   }
   const report: ProjectReport = { commit: selected?.commit ?? null, mode: input?.mode ?? 'enforce', basis: 'committed-only', checks };
   return { blocked, report, project: selected };
+}
+
+/** Recall records are encoded as one JSON object each, separated by blank lines. */
+export function fitReferenceText(text: string, maximum: number, intro: string, warning: string) {
+  const prefix = intro + warning;
+  if (prefix.length > maximum) return '';
+  let body = '';
+  for (const record of text.split('\n\n')) {
+    const next = body ? body + '\n\n' + record : record;
+    if (next.length + prefix.length <= maximum) body = next;
+  }
+  return body || warning ? prefix + body : '';
 }
 
 export function projectNotice(report?: ProjectReport) {

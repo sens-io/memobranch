@@ -1,3 +1,4 @@
+import { fitReferenceText } from './git-project.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent';
 import type { Session, SessionEvent, SessionLogOffset } from '@deepseek-ai/dsh-session';
@@ -56,11 +57,12 @@ export function registerAutomaticMemory(ctx: Context, vault: MemoryVault, princi
     try {
       const warning = 'Check changed project references against the current checkout.\n';
       const recalled = await run(combined.signal, () => vault.recall(query, {
-        limit: options.limit, maxCharacters: Math.max(1, options.maxContextCharacters - INTRODUCTION.length - warning.length),
+        limit: options.limit, maxCharacters: Math.max(1, options.maxContextCharacters - INTRODUCTION.length),
         includeSensitive: false, includeSecret: false, semantic: false,
       }));
       const caution = recalled.project?.checks.some(c => c.status !== 'current') ? warning : '';
-      text = `${INTRODUCTION}${caution}${recalled.text || 'No matching approved records fit the allowed budget.'}`;
+      text = fitReferenceText(recalled.text, options.maxContextCharacters, INTRODUCTION, caution)
+        || INTRODUCTION + 'No matching approved records fit the allowed budget.';
     } catch (error) {
       if (error instanceof AgentMemoryError && error.code === 'OPERATION_CANCELLED') throw error;
       text = 'MemoBranch automatic recall is unavailable for this request. Do not infer any remembered facts.';

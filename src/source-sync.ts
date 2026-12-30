@@ -74,11 +74,12 @@ async function runSync(vault: MemoryVault, directory: string, options: Options, 
     return { commit: null, files: plan.files.map((file, i) => ({ path: file.path, content: contents[i]! })) };
   });
   if (selected && snapshot.commit !== selected.commit) invalid('Source commit changed');
-  const inventory = await vault.sourceInventory(prefix, scope, sensitivity);
+  const inventory = (await vault.sourceInventory(prefix, scope, sensitivity))
+    .filter(item => selected ? item.uri.endsWith(selected.tag) : !git || !item.uri.includes('?project='));
   const known = new Map(inventory.map(item => [item.digest, item.id]));
   const missing = new Set(inventory.map(item => item.uri));
   const changes = snapshot.files.map(({ path, content }) => {
-    const uri = (git ? 'git+' : '') + pathToFileURL(join(origin, path)).href;
+    const uri = (git ? 'git+' : '') + pathToFileURL(join(origin, path)).href + (selected?.tag ?? '');
     if (!uri.startsWith(prefix) || uri.length > 4096 || content.trim().length > config.limits.maxContentCharacters) invalid('Source exceeds vault limits');
     const digest = evidenceDigest(scope, sensitivity, uri, content.trim());
     const existed = missing.delete(uri);
