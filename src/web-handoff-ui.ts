@@ -20,11 +20,12 @@ async function tasks(){
    try{
     const r=await api('handoff',{action:'resume',id:task.id});if(epoch!==generation||serial!==read)return;
     const {drift:d,observed:o,reported:t}=r;
-    const warnings=[d.branch&&'分支已变',d.commit&&'项目提交已变',d.knowledge&&'知识版本已变',d.dirty&&'存在未提交变更',d.untrackedOrMissing.length&&'部分路径没有已提交版本'].filter(Boolean);
+    const warnings=[d.branch&&'分支已变',d.commit&&'项目提交已变',d.knowledge&&'知识版本已变',o.previous.dirty&&'保存时有未提交变更',o.current.dirty&&'当前有未提交变更',d.untrackedOrMissing.length&&'部分路径没有已提交版本'].filter(Boolean);
     details.replaceChildren(el('h2','',t.goal),el('p',warnings.length?'project-status':'muted',warnings.join(' · ')||'两次核对的提交一致，工作区干净。'));
     details.append(el('h3','','Git 核对结果'),el('p','',o.previous.branch+' / '+o.previous.commit.slice(0,10)+' → '+o.current.branch+' / '+o.current.commit.slice(0,10)));
-    details.append(textList(o.current.paths.map(p=>p.path+' · '+(!p.blob?'未找到':d.changed.includes(p.path)?'内容有变':'已提交内容一致')),'未指定文件'));
+    details.append(textList(o.current.paths.map(p=>p.path+' · '+(!p.blob?'没有已提交版本':d.changed.includes(p.path)?'内容有变':'已提交内容一致')),'未指定文件'));
     details.append(el('h3','','已记录的验证'),textList(o.validations.map(v=>v.validationId+' · '+v.cases+' 项 · '+(v.passed?'通过':'未通过')),'未附验证记录，需自行核实。'));
+    if(o.unavailableValidations)details.append(el('p','project-status','有 '+o.unavailableValidations+' 份验证结果已失效或无法访问，请重新核实。'));
     details.append(el('h3','','上次会话自述'),textList(t.progress.map(p=>steps[p.state]+' · '+p.step+(p.result?' · '+p.result:'')),'未填写进展'));
     details.append(el('h3','','约束'),textList(t.constraints,'未填写'),el('h3','','待核实'),textList(t.pending,'未填写'),el('h3','','建议下一步'),el('p','',t.next));
     const raw=el('details');raw.append(el('summary','','查看完整核对记录'),pretty(o));details.append(raw);

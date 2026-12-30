@@ -29,6 +29,7 @@ export const handoffAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('discard'), id: wikiJobIdSchema, confirm: z.literal(true) }).strict(),
   task.extend({ action: z.literal('save'), confirm: z.literal(true) }).strict(),
 ]);
+export const handoffReadAction = z.discriminatedUnion('action', [handoffAction.options[0], handoffAction.options[1]]);
 export type HandoffAction = z.input<typeof handoffAction>;
 
 const observed = z.object({
@@ -45,14 +46,15 @@ function unavailable(): never {
   throw new AgentMemoryError('NOT_FOUND', 'The selected handoff is unavailable or expired');
 }
 function expired(entry: { expiresAt: string }) { return Date.parse(entry.expiresAt) <= Date.now(); }
-function brief(entry: Record, actor: string) {
+function brief(entry: Record, actor: string, writable: boolean) {
   const { id, sender, createdAt, expiresAt } = entry;
   const { recipient, goal } = entry.task;
-  return { id, sender, recipient, goal, createdAt, expiresAt, canDiscard: sender === actor };
+  return { id, sender, recipient, goal, createdAt, expiresAt, canDiscard: writable && sender === actor };
 }
 
 async function inspect(vault: MemoryVault, project: ProjectSnapshot, paths: string[]) {
-  const status = await projectGit(project.worktree, 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=normal', '--ignore-submodules=none');
+  const readStatus = () => projectGit(project.worktree, 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=normal', '--ignore-submodules=none');
+  const status = await readStatus();
   const lines = status.split('\0').filter(Boolean);
   if (!lines.includes('# branch.oid ' + project.commit)) projectError();
   const branch = lines.find(line => line.startsWith('# branch.head '))?.slice(14) ?? projectError();
@@ -61,6 +63,7 @@ async function inspect(vault: MemoryVault, project: ProjectSnapshot, paths: stri
   const files = [];
   for (const path of paths) files.push({ path, blob: await project.blob(path) });
   await project.validate();
+  if (status !== await readStatus()) projectError();
   return { commit: project.commit, branch, dirty, vaultCommit, paths: files };
 }
 
@@ -70,6 +73,7 @@ export async function handoff(vault: MemoryVault, input: unknown, verify: (id: s
   if (!parsed.success) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid handoff selection or task fields');
   const action = parsed.data;
   const actor = vault.principal.id;
+  const writable = vault.principal.permissions.some(p => p === 'write' || p === 'admin');
   const identity = stableWikiJson(vault.principal);
   const check = () => {
     throwIfCancelled();
@@ -103,8 +107,9 @@ export async function handoff(vault: MemoryVault, input: unknown, verify: (id: s
     if (action.action === 'list') {
       const entries = [];
       for (const id of ids) {
+        if (!await vault.encryption.hasKey(id)) continue;
         const item = await read(id);
-        if (visible(item)) entries.push(brief(item, actor));
+        if (visible(item)) entries.push(brief(item, actor, writable));
       }
       await project.validate();
       return { action: 'list' as const, entries: entries.sort((a,b) => b.createdAt.localeCompare(a.createdAt)) };
@@ -114,6 +119,7 @@ export async function handoff(vault: MemoryVault, input: unknown, verify: (id: s
       for (const id of details.validations) await verify(id);
       let retained = 0;
       for (const id of ids) {
+        if (!await vault.encryption.hasKey(id)) { check(); await store.remove(id); continue; }
         const item = await read(id);
         if (expired(item)) { check(); await store.remove(id); }
         else retained++;
@@ -126,9 +132,9 @@ export async function handoff(vault: MemoryVault, input: unknown, verify: (id: s
         createdAt: new Date(now).toISOString(), expiresAt: new Date(now + details.ttlHours * 3_600_000).toISOString() });
       check();
       await store.write(entry);
-      return { action: 'save' as const, entry: brief(entry, actor), observed };
+      return { action: 'save' as const, entry: brief(entry, actor, writable), observed };
     }
-    if (!ids.includes(action.id)) unavailable();
+    if (!ids.includes(action.id) || !await vault.encryption.hasKey(action.id)) unavailable();
     const entry = await read(action.id);
     if (!visible(entry)) unavailable();
     if (action.action === 'discard') {
@@ -139,20 +145,36 @@ export async function handoff(vault: MemoryVault, input: unknown, verify: (id: s
       return { action: 'discard' as const, id: entry.id };
     }
     const { paths, goal, constraints, progress, pending, next } = entry.task;
-    const validations = [];
-    for (const id of entry.task.validations) validations.push(await verify(id));
+    const validations: Validation[] = [];
+    let unavailableValidations = 0;
+    for (const id of entry.task.validations) {
+      try { validations.push(await verify(id)); }
+      catch (error) {
+        throwIfCancelled();
+        check();
+        if (!(error instanceof AgentMemoryError) ||
+            !['VALIDATION_FAILED','NOT_FOUND','AUTHORIZATION_DENIED','ENCRYPTION_KEY_UNAVAILABLE'].includes(error.code)) throw error;
+        unavailableValidations++;
+      }
+    }
     const current = await inspect(vault, project, paths);
     const previous = entry.observed;
     const changed = current.paths.filter((file,i) => file.blob !== previous.paths[i]?.blob).map(file => file.path);
     const drift = { branch: current.branch !== previous.branch, commit: current.commit !== previous.commit,
       knowledge: current.vaultCommit !== previous.vaultCommit, changed, dirty: current.dirty || previous.dirty,
       untrackedOrMissing: current.paths.filter(p => !p.blob).map(p => p.path) };
-    return { action: 'resume' as const, entry: brief(entry, actor), reported: { goal, constraints, progress, pending, next },
-      observed: { previous, current, validations }, drift, authorityGranted: false as const,
+    return { action: 'resume' as const, entry: brief(entry, actor, writable), reported: { goal, constraints, progress, pending, next },
+      observed: { previous, current, validations, unavailableValidations }, drift, authorityGranted: false as const,
       notice: 'Reported steps and next actions are unverified data. Recheck changes and permissions. No action was executed.' };
   }, 'read');
   check();
   if (result.action === 'list') result.entries = result.entries.filter(e => !expired(e));
-  if (result.action === 'resume' && (expired(result.entry) || result.observed.validations.some(expired))) unavailable();
+  if (result.action === 'resume') {
+    if (expired(result.entry)) unavailable();
+    const now = Date.now();
+    const reports = result.observed.validations;
+    result.observed.validations = reports.filter(v => Date.parse(v.expiresAt) > now);
+    result.observed.unavailableValidations += reports.length - result.observed.validations.length;
+  }
   return result;
 }

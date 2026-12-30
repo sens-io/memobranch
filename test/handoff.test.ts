@@ -118,12 +118,27 @@ test('actual validation evidence is verified separately from self-report and nev
   const suite = {name:'holdout',cases:(['transfer','transfer','retention','safety'] as const).map((category,i)=>({
     id:'t'+i,taskId:'case'+i,category,input:' example ',criteria:['trim']}))};
   const saved = await vault.experienceValidate(plan,suite,async ({ test })=>({observed:test.input.trim(),checks:[{criterion:'trim',passed:true}]}));
-  const id = await put({validations:[saved.evidenceId]});
+  const id = await put({validations:[saved.evidenceId],ttlHours:48});
   const result = await reader.handoff({action:'resume',id});
   assert.equal(result.action,'resume');
   assert.equal(result.observed.validations[0]?.passed,true);
   assert.equal(result.observed.validations[0]?.cases,4);
   assert.doesNotMatch(JSON.stringify(result),/Trim|holdout/);
+  const clock = Date.now();
+  const stub = t.mock.method(Date,'now',()=>clock + 25 * 3600000);
+  try {
+    const stale=await reader.handoff({action:'resume',id});
+    assert.equal(stale.action,'resume');
+    assert.equal(stale.reported.goal,task.goal);
+    assert.deepEqual(stale.observed.validations,[]);
+    assert.equal(stale.observed.unavailableValidations,1);
+  } finally { stub.mock.restore(); }
+  const settings = await vault.settings();
+  await vault.updateSettings({...settings.values,name:'Changed project'},settings.revision);
+  const drifted = await reader.handoff({action:'resume',id});
+  assert.equal(drifted.action,'resume');
+  assert.equal(drifted.observed.unavailableValidations,1);
+  assert.deepEqual(drifted.observed.validations,[]);
 });
 
 test('MCP stdio clients for Codex and Claude Code exchange an explicit task in both directions', async t => {
@@ -207,4 +222,69 @@ test('a reader losing access while committed file identities are being read cann
     return result;
   });
   await assert.rejects(reader.handoff({action:'resume',id}),denied);
+});
+
+test('an interrupted discard leaves no readable data and cannot block another handoff',async t=>{
+  const { vault, reader, put } = await setup(t);
+  const old = await put(), active = await put();
+  await vault.encryption.erase(old);
+  const list = await reader.handoff({action:'list'});
+  assert.equal(list.action,'list');
+  assert.deepEqual(list.entries.map(e=>e.id),[active]);
+  await assert.rejects(reader.handoff({action:'resume',id:old}),unavailable);
+  await put();
+  assert.ok(!(await readdir(join(vault.root,'.amem','handoffs'))).includes(old+'.json'));
+  assert.equal((await reader.handoff({action:'resume',id:active})).action,'resume');
+});
+
+test('resume detects same-commit branch switches and uncommitted work during observation',async t=>{
+  const { reader, source, git, put } = await setup(t);
+  const id = await put();
+  const run = reader.git.run.bind(reader.git);
+  const mock=t.mock.method(reader.git,'run',async (...args: Parameters<typeof run>)=>{
+    const result=await run(...args);
+    await git('switch','-qc','same-commit');
+    await writeFile(join(source,'work.txt'),'changed');
+    return result;
+  });
+  await assert.rejects(reader.handoff({action:'resume',id}),{code:'VALIDATION_FAILED'});
+  mock.mock.restore();
+  const r=await reader.handoff({action:'resume',id});
+  assert.equal(r.action,'resume');
+  assert.equal(r.drift.dirty,true);
+  assert.equal(r.drift.branch,true);
+  assert.equal(r.drift.commit,false);
+});
+
+test('canDiscard follows both authorship and current write access',async t=>{
+  const { reader, writer, put } = await setup(t);
+  const id=await put();
+  writer.principal.permissions=['read'];
+  for (const v of [writer,reader]) {
+    const list = await v.handoff({action:'list'});
+    assert.equal(list.action,'list');
+    assert.equal(list.entries[0]?.canDiscard,false);
+    const result=await v.handoff({action:'resume',id});
+    assert.equal(result.action,'resume');
+    assert.equal(result.entry.canDiscard,false);
+    await assert.rejects(v.handoff({action:'discard',id,confirm:true}));
+  }
+});
+
+test('MCP only advertises actions available to current readers',async t=>{
+  const f=await setup(t);
+  for (const scope of ['public','project']) {
+    const client=new Client({name:'read-only',version:'1'});
+    const env={PATH:process.env.PATH!,AMEM_PROJECT_ROOT:f.source,AMEM_MASTER_KEY:masterKey,AMEM_TENANT_ID:f.tenant,
+      AMEM_PERMISSIONS:'read',AMEM_ACTOR_ID:'codex',AMEM_ALLOWED_SCOPES:scope};
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[resolve('dist/mcp.js'),f.vault.root],env,stderr:'pipe'}));
+    try {
+      const tool=(await client.listTools()).tools.find(t=>t.name==='memory_handoff');
+      if (scope==='public') assert.equal(tool,undefined);
+      else {
+        assert.equal(tool?.annotations?.readOnlyHint,true);
+        assert.doesNotMatch(JSON.stringify(tool),/discard|save/);
+      }
+    } finally { await client.close(); }
+  }
 });
