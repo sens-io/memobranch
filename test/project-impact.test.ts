@@ -86,7 +86,7 @@ test('one reminder for memory, source and watched answer, no model calls and no 
   const marker = await vaultHead();
   const draft = await vault.projectImpact({ action: 'refresh', ...handle(update), confirm: true });
   assert.equal(draft.action, 'refresh');
-  assert.match(draft.answer.answer, /4200/);
+  assert.match(draft.answer.answer, /\b4200\b/);
   assert.equal(draft.plan.ordinaryOnly, true);
   assert.equal(await vaultHead(), marker);
   assert.equal((await list(vault)).watches[0]!.pageId, q.pageId);
@@ -98,7 +98,7 @@ test('one reminder for memory, source and watched answer, no model calls and no 
   assert.equal(approved.pageType, 'comparison');
   assert.equal(approved.question, question);
   assert.equal(approved.citations[0]!.id, wikiPageId('source:' + fresh.meta.id));
-  assert.match((await vault.get(q.pageId)).body, /4100/);
+  assert.match((await vault.get(q.pageId)).body, /\b4100\b/);
   await vault.wikiRevoke(draft.plan.query!.key, 'retire');
   const retired = await list(vault);
   assert.equal(retired.watches.length, 0);
@@ -123,7 +123,7 @@ test('encrypted choices are private to the reader, survive unrelated commits and
   assert.equal(deferred.status, 'deferred');
   const dir = join(vault.root, '.amem', 'project-inbox');
   const file = join(dir, (await readdir(dir))[0]!);
-  assert.doesNotMatch(await readFile(file, 'utf8'), /guide|Atlas|4200|decisions/);
+  assert.doesNotMatch(await readFile(file, 'utf8'), /guide|Atlas|\b4200\b|decisions/);
   await vault.projectImpact({ action: 'retry', ...handle(deferred), confirm: true });
   assert.equal((await list(vault)).groups[0]!.status, 'open');
   await vault.projectImpact({ action: 'dismiss', ...handle(one), confirm: true });
@@ -572,7 +572,7 @@ test('withdrawing an intermediate answer retains an independently supported curr
   assert.equal((await list(vault)).watches[0]?.pageId, wikiPageId(middle.key));
   const current = await update(4300);
   await vault.wikiRevoke(middle.key, 'Superseded');
-  assert.match((await vault.get(wikiPageId(current.key))).body, /4300/);
+  assert.match((await vault.get(wikiPageId(current.key))).body, /\b4300\b/);
   const r = await list(vault);
   assert.equal(r.watches[0]?.pageId, wikiPageId(current.key));
   await vault.wikiRevoke(current.key, 'Retired');

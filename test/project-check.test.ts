@@ -42,7 +42,7 @@ test('memory checks distinguish missing, forbidden, wrong supporting record, aut
   const restricted = new MemoryVault(vault.root,{project,principal:{...localAdminPrincipal(),id:'reader',tenantId:tenant,permissions:['read'],maxSensitivity:'public',scopes:['public']}});
   const hidden=await restricted.projectCheck(request([{query:'Atlas',id:'refuse',expect:'empty'}],'reader'));
   assert.equal(hidden.current.failed,0);
-  assert.doesNotMatch(JSON.stringify(hidden),/4100|ev-|guide\.md|Atlas/);
+  assert.doesNotMatch(JSON.stringify(hidden),/\b4100\b|ev-|guide\.md|Atlas/);
   await assert.rejects(restricted.projectCheck(one),invalid);
   await assert.rejects(new MemoryVault(vault.root).projectCheck(one),invalid);
   await assert.rejects(new MemoryVault(vault.root,{project:{...project,mode:'preview'}}).projectCheck(one),invalid);
@@ -111,7 +111,7 @@ test('proposal changing a body replaces the current version for testing, without
   assert.equal(await vaultHead(),before);
   assert.deepEqual(simulation.rows.map(row=>row.current),['pass','forbidden']);
   assert.deepEqual(simulation.rows.map(row=>row.proposed),['forbidden','pass']);
-  assert.match((await vault.recall('Atlas')).text,/4100/);
+  assert.match((await vault.recall('Atlas')).text,/\b4100\b/);
   await vault.wikiApply(plan);
   assert.deepEqual((await vault.projectCheck(testData)).rows.map(row=>row.current),simulation.rows.map(row=>row.proposed));
 });
@@ -124,7 +124,7 @@ test('CLI CI returns aggregate-only outcomes, including failures. Web uses the s
   const failed=run('--ci');
   assert.equal(failed.status,1,failed.stderr);
   assert.equal(JSON.parse(failed.stdout).current.failed,1);
-  assert.doesNotMatch(failed.stdout+failed.stderr,/Atlas|4100|port|ev-|projectCommit|rows/);
+  assert.doesNotMatch(failed.stdout+failed.stderr,/Atlas|\b4100\b|port|ev-|projectCommit|rows/);
   const snapshot=run('--snapshot');
   await writeFile(baseline,snapshot.stdout);
   await vault.approve((await propose(4100)).id);
@@ -166,7 +166,7 @@ test('CLI reads a real signed plan, reuses equivalent role settings and reports 
   const ci=run({AMEM_ALLOWED_SCOPES:'public,project',AMEM_PERMISSIONS:'review,read,write',AMEM_ACTOR_NAME:'Local operator'},'--baseline',baseline,'--plan',file,'--ci');
   assert.equal(ci.status,0,ci.stdout+ci.stderr);
   assert.equal(JSON.parse(ci.stdout).proposed.fixed,1);
-  assert.doesNotMatch(ci.stdout+ci.stderr,/Atlas|4100|proof|answer|rows/);
+  assert.doesNotMatch(ci.stdout+ci.stderr,/Atlas|\b4100\b|proof|answer|rows/);
   const error=run({AMEM_ALLOWED_SCOPES:'typo'},'--ci');
   assert.equal(error.status,2);
   assert.deepEqual(JSON.parse(error.stdout),{error:'Project checks unavailable'});

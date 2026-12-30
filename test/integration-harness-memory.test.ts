@@ -295,6 +295,6 @@ test('real Harness assembly keeps a compact entry when a checkout warning displa
  const size=(await f.vault.recall('Atlas')).text.length;
  await withHarness('recall',async h=>{
    const session=h.makeSession();startTurn(session,'Atlas');
-   const text=await h.assemble(session);assert.match(text,/Check changed/);assert.match(text,/reference/);assert.doesNotMatch(text,/4100|xxx/);
+   const text=await h.assemble(session);assert.match(text,/Check changed/);assert.match(text,/reference/);assert.doesNotMatch(text,/\b4100\b|xxx/);
  },'read','auto',{root:f.vault.root,project:f.source,max:size+200});
 });

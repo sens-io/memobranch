@@ -10,7 +10,7 @@ import { projectFixture } from './project-fixture.js';
 test('Git project switches versions without changing authority or applying new text', async t => {
   const { vault, initial, git, vaultHead, commit, propose, fact, cli, project, tenant } = await projectFixture(t);
   await vault.approve((await propose(4100)).id);
-  assert.match((await cli('recall', 'Atlas')).text, /4100/);
+  assert.match((await cli('recall', 'Atlas')).text, /\b4100\b/);
   await git('switch', '-qc', 'feature');
   const other = await commit('guide.md', fact(4200));
   const before = await vaultHead();
@@ -22,20 +22,20 @@ test('Git project switches versions without changing authority or applying new t
   assert.equal((await vault.contextDetailed('Atlas')).text, '');
   assert.match(await vault.context('Atlas'), /Project references changed/);
   assert.equal(await vault.context('Atlas', { maxTokens: 5 }), '');
-  assert.match((await new MemoryVault(vault.root, { project: { ...project, mode: 'preview' } }).recall('Atlas')).text, /4100/);
+  assert.match((await new MemoryVault(vault.root, { project: { ...project, mode: 'preview' } }).recall('Atlas')).text, /\b4100\b/);
   assert.equal(await vaultHead(), before);
   const candidate = (await propose(4200)).id;
   assert.equal((await vault.recall('Atlas')).text, '');
   await assert.rejects(vault.reviewProject({ action: 'approve', candidate, confirm: true, commit: initial }));
   await vault.reviewProject({ action: 'approve', candidate, commit: other, confirm: true });
-  assert.doesNotMatch(await readFile(join(vault.root,'MEMORY.md'),'utf8'), /4100|4200/);
-  assert.match((await vault.recall('Atlas', { limit: 1 })).text, /4200/);
-  assert.doesNotMatch(await vault.context('Atlas'), /4100/);
+  assert.doesNotMatch(await readFile(join(vault.root,'MEMORY.md'),'utf8'), /\b4100\b|\b4200\b/);
+  assert.match((await vault.recall('Atlas', { limit: 1 })).text, /\b4200\b/);
+  assert.doesNotMatch(await vault.context('Atlas'), /\b4100\b/);
   const snapshot = await vaultHead();
   await git('switch', '-q', 'main');
   const restored = await vault.recall('Atlas');
-  assert.match(restored.text, /4100/);
-  assert.doesNotMatch(restored.text, /4200/);
+  assert.match(restored.text, /\b4100\b/);
+  assert.doesNotMatch(restored.text, /\b4200\b/);
   assert.equal((await new MemoryVault(vault.root).recall('Atlas')).text, '');
   assert.equal(await vaultHead(), snapshot);
   const restricted = new MemoryVault(vault.root, { project, principal: { ...localAdminPrincipal(), tenantId: tenant,
@@ -57,8 +57,8 @@ test('Wiki user queries, approval and recall revalidate project evidence', async
   assert.equal(await vaultHead(), before);
   await git('switch', '-q', 'main');
   await vault.wikiApply(plan);
-  assert.match((await vault.wikiQuery('Atlas')).answer, /4100/);
-  assert.match((await vault.recall('Atlas')).text, /4100/);
+  assert.match((await vault.wikiQuery('Atlas')).answer, /\b4100\b/);
+  assert.match((await vault.recall('Atlas')).text, /\b4100\b/);
   await git('switch', '-q', 'other');
   await capture();
   const count = calls.length;
@@ -118,9 +118,9 @@ test('opt-in Codex and Claude hooks allow project children but exclude nested re
     assert.equal(r.status, 0);
     return r.stdout;
   };
-  for (const client of ['codex','claude-code']) assert.match(ask(client), /4100/);
+  for (const client of ['codex','claude-code']) assert.match(ask(client), /\b4100\b/);
   await commit('guide.md', fact(4200));
-  for (const client of ['codex','claude-code']) assert.doesNotMatch(ask(client), /4100|4200/);
+  for (const client of ['codex','claude-code']) assert.doesNotMatch(ask(client), /\b4100\b|\b4200\b/);
   await git('init', '-q', cwd);
   assert.deepEqual(JSON.parse(ask('codex')), {});
 });
@@ -142,7 +142,7 @@ test('Web checks a bound HEAD and serializes concurrent version decisions', asyn
   assert.equal((await call('project-review', { ...payload, root: process.cwd() })).status, 400);
   const attempts = await Promise.all([call('project-review', payload), call('project-review', payload)]);
   assert.deepEqual(attempts.map(r => r.status).sort(), [200,400]);
-  assert.match(await (await call('recall', { query: 'Atlas' })).text(), /4100/);
+  assert.match(await (await call('recall', { query: 'Atlas' })).text(), /\b4100\b/);
   await git('switch','-qc','next');
   await commit('guide.md', fact(4200));
   const response = await (await call('recall', { query: 'Atlas' })).json() as any;
@@ -164,7 +164,14 @@ test('source switches while answering invalidate a prepared Wiki result', async 
 
 test('switching branches cannot file a previous answer or contaminate a new compilation', async t => {
   const { vault, capture, git, commit, fact, vaultHead } = await projectFixture(t);
-  const first = String((await capture()).meta.id);
+  // The evidence path on each branch contains the other branch's port as part of its timestamp.
+  const captureAt = async (timestamp: string) => {
+    const clock = t.mock.method(Date.prototype, 'toISOString', () => timestamp);
+    try { return await capture(); } finally { clock.mock.restore(); }
+  };
+  const original = await captureAt('2026-12-30T11:34:20.057Z');
+  assert.ok(original.path.includes('4200'));
+  const first = String(original.meta.id);
   await vault.wikiIngest({ evidenceIds: [first], apply: true });
   const answer = await vault.wikiQuery('Atlas');
   const before = await vaultHead();
@@ -174,17 +181,26 @@ test('switching branches cannot file a previous answer or contaminate a new comp
   await assert.rejects(vault.wikiIngest({ evidenceIds: [first], apply: true }));
   assert.match((await vault.wikiQuery('Atlas')).uncertainty.join(' '), /changed/);
   assert.equal(await vaultHead(), before);
-  const current = String((await capture()).meta.id);
+  const updated = await captureAt('2026-12-30T12:34:10.057Z');
+  assert.ok(updated.path.includes('4100'));
+  const current = String(updated.meta.id);
   const { plan } = await vault.wikiIngest({ evidenceIds: [current] });
   assert.ok(plan);
   const preview = await vault.wikiPreview(plan);
   assert.equal(preview.pages[0]?.after.evidence.length, 1);
   await vault.wikiApply(plan);
-  assert.match((await vault.wikiQuery('Atlas')).answer, /4200/);
-  assert.doesNotMatch((await vault.recall('Atlas')).text, /4100/);
+  const checkBranch = async (port: number, evidence: string, priorPort: RegExp) => {
+    assert.equal((await vault.wikiQuery('Atlas')).answer, fact(port));
+    const result = await vault.recall('Atlas');
+    assert.deepEqual(result.wikiPages.map(page => page.evidence), [[evidence]]);
+    const record = JSON.parse(result.text);
+    assert.equal(record.body.split('<!-- MEMOBRANCH_WIKI_LINKS -->')[0].trim(), fact(port));
+    assert.deepEqual(record.evidence, [evidence]);
+    assert.doesNotMatch(result.text, priorPort);
+  };
+  await checkBranch(4200, updated.path, /\b4100\b/);
   await git('switch','-q','main');
-  assert.match((await vault.wikiQuery('Atlas')).answer, /4100/);
-  assert.doesNotMatch((await vault.recall('Atlas')).text, /4200/);
+  await checkBranch(4100, original.path, /\b4200\b/);
 });
 
 test('historical support withdraws linked answers and cannot be reset by compilation', async t => {
@@ -207,7 +223,7 @@ test('historical support withdraws linked answers and cannot be reset by compila
   assert.ok(plan);
   assert.equal((await vault.wikiPreview(plan)).pages.find(p => p.key === item.key)?.after.projectReview?.commit, initial);
   await vault.wikiApply(plan);
-  assert.match((await vault.recall('Atlas')).text, /4100/);
+  assert.match((await vault.recall('Atlas')).text, /\b4100\b/);
 });
 
 test('semantic repairs remain bound to the project where they were generated', async t => {
@@ -238,7 +254,7 @@ test('historical versions allow fresh approval but a replacement repository cann
     historical: true, confirm: true });
   const current = await commit('guide.md',fact(4200));
   await vault.reviewProject({ action: 'approve', candidate: (await propose(4200)).id, commit: current, confirm: true });
-  assert.match((await vault.recall('Atlas')).text, /4200/);
+  assert.match((await vault.recall('Atlas')).text, /\b4200\b/);
   await rename(source, source + '-prior');
   await mkdir(source);
   await git('init','-q','-b','main');
@@ -259,7 +275,7 @@ test('configuration result cap is applied to current versions and changing roles
     await git('switch','-q',name);
     const result = await vault.recall('Atlas');
     assert.equal(result.memories.length, 1);
-    assert.match(result.text, name === 'main' ? /4100/ : /4200/);
+    assert.match(result.text, name === 'main' ? /\b4100\b/ : /\b4200\b/);
   }
   let changed = false;
   await assert.rejects(vault.context('Atlas', { tokenCounter: { name: 'local', estimated: true, count(text) {
@@ -293,13 +309,13 @@ test('a repeated entity key keeps both versions with their own links', async t =
   const body = current.wikiPages.find(p => p.key.startsWith('source:'))!.body;
   assert.ok(body.includes('[Atlas](' + version.id + '.md#server)'));
   assert.ok(body.includes('`[Atlas](' + wikiPageId('entity:atlas') + '.md#server)`'));
-  assert.match(current.text,/4200/);
-  assert.doesNotMatch(current.text,/4100/);
+  assert.match(current.text,/\b4200\b/);
+  assert.doesNotMatch(current.text,/\b4100\b/);
   await git('switch','-q','main');
   const prior = await vault.recall('Atlas');
   assert.equal(prior.wikiPages.length, 2);
-  assert.match(prior.text,/4100/);
-  assert.doesNotMatch(prior.text,/4200/);
+  assert.match(prior.text,/\b4100\b/);
+  assert.doesNotMatch(prior.text,/\b4200\b/);
 });
 
 test('new evidence and a broadened claim supersede paragraph-only Wiki approval', async t => {
@@ -364,7 +380,7 @@ test('a replacement repository requires a new import for ordinary approval too',
   assert.equal((await sync()).entries[0]?.action,'added');
   const next = await vault.approve((await propose(4100)).id);
   assert.notEqual(next.memoryId, prior.memoryId);
-  assert.match((await vault.recall('Atlas')).text, /4100/);
+  assert.match((await vault.recall('Atlas')).text, /\b4100\b/);
 });
 
 test('automatic reference text fits complete records and recall receipts can be reused at the cap', async t => {
@@ -397,15 +413,15 @@ test('upgrading a legacy import to a bound project preserves source-specific app
   const status = await vault.projectStatus();
   assert.ok(status.configured && status.candidates.includes(next.id));
   await vault.reviewProject({ action:'approve', candidate:next.id, commit:current, confirm:true });
-  assert.match((await vault.recall('Atlas')).text,/4200/);
+  assert.match((await vault.recall('Atlas')).text,/\b4200\b/);
   await git('switch','-q','main');
-  assert.match((await vault.recall('Atlas')).text,/4100/);
+  assert.match((await vault.recall('Atlas')).text,/\b4100\b/);
   await rename(source,source + '-legacy');
   await mkdir(source);
   await git('init','-q','-b','main');
   const head = await commit('guide.md',fact(4100));
   await vault.reviewProject({action:'approve',candidate:(await propose(4100)).id,commit:head,confirm:true});
-  assert.match((await vault.recall('Atlas')).text,/4100/);
+  assert.match((await vault.recall('Atlas')).text,/\b4100\b/);
 });
 
 test('rejecting a conflict restores only that project despite identically named pending work', async t => {

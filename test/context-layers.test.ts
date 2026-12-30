@@ -149,9 +149,9 @@ test('Git and Wiki references cannot be replayed on another checkout or after su
   await vault.wikiIngest({ evidenceIds: [id], apply: true });
   const index = await vault.recall('Atlas', { detail: 'overview' });
   assert.deepEqual(index.wikiPages, []);
-  assert.doesNotMatch(JSON.stringify(index), /4100/);
+  assert.doesNotMatch(JSON.stringify(index), /\b4100\b/);
   const { reference } = JSON.parse(index.text);
-  assert.match((await vault.expand({ reference })).text, /4100/);
+  assert.match((await vault.expand({ reference })).text, /\b4100\b/);
   await assert.rejects(new MemoryVault(vault.root).expand({ reference }), missing);
   await commit('guide.md', fact(4200));
   const preview = new MemoryVault(vault.root, { project: { ...project, mode: 'preview' } });
@@ -165,7 +165,7 @@ test('Git and Wiki references cannot be replayed on another checkout or after su
   assert.ok(mixed.some((row) => row.level === 'index' && row.reference));
   assert.equal(mixed.length, 2);
   await git('checkout', '-q', initial);
-  assert.match((await vault.expand({ reference })).text, /4100/);
+  assert.match((await vault.expand({ reference })).text, /\b4100\b/);
   await vault.wikiRevoke('source:' + id, 'No longer supported');
   await assert.rejects(vault.expand({ reference }), missing);
 });
@@ -177,7 +177,7 @@ test('real CLI, MCP and web can expand one pointer with equivalent actors and no
   await assert.rejects(f.cli('context', 'Atlas', '--detail'), /--detail/);
   const index = await f.cli('recall', 'Atlas', '--detail', 'index');
   const { reference } = JSON.parse(index.text);
-  assert.match((await f.cli('expand', reference)).text, /4100/);
+  assert.match((await f.cli('expand', reference)).text, /\b4100\b/);
   const client = new Client({ name: 'human', version: '1' });
   const env: Record<string, string> = { PATH: process.env.PATH! };
   for (const [k, v] of Object.entries(f.env)) if (k.startsWith('AMEM_') && v) env[k] = String(v);
@@ -195,7 +195,7 @@ test('real CLI, MCP and web can expand one pointer with equivalent actors and no
     assert.notEqual(r.isError, true, JSON.stringify(r.content));
     return JSON.parse((r.content as { text: string }[])[0]!.text);
   };
-  assert.match((await invoke('memory_expand', { reference })).text, /4100/);
+  assert.match((await invoke('memory_expand', { reference })).text, /\b4100\b/);
   assert.equal(
     JSON.parse((await invoke('memory_recall', { query: 'Atlas', detail: 'index' })).text).reference,
     reference
@@ -214,7 +214,7 @@ test('real CLI, MCP and web can expand one pointer with equivalent actors and no
     return data.result;
   };
   assert.equal(JSON.parse((await api('recall', { query: 'Atlas', detail: 'index' })).text).reference, reference);
-  assert.match((await api('expand', { reference })).text, /4100/);
+  assert.match((await api('expand', { reference })).text, /\b4100\b/);
   assert.equal(f.calls.length, 0);
 });
 
@@ -250,7 +250,7 @@ test('actual DeepSeek Harness registry supports compact context and expansion', 
     const reference = JSON.parse((compact.value as { text: string }).text).reference;
     const result = await invoke('memory_expand', { reference });
     assert.equal(result.isError, false);
-    assert.match(JSON.stringify(result), /4100/);
+    assert.match(JSON.stringify(result), /\b4100\b/);
   } finally {
     await ctx.fiber.dispose();
     for (const [k, v] of old)
@@ -296,7 +296,7 @@ test('real setup probe reports only aggregate outcomes and synthetic hooks retur
   assert.equal(ok.recall.selected, 1);
   assert.equal(ok.recall.project, 'bound');
   assert.equal(ok.recall.expanded, 'full');
-  assert.doesNotMatch(JSON.stringify(ok), /Atlas|4100|not approved/);
+  assert.doesNotMatch(JSON.stringify(ok), /Atlas|\b4100\b|not approved/);
   assert.equal((await probe('Atlas', 1)).recall.status, 'budget');
   assert.equal((await probe('missing-xyz', 1000)).recall.status, 'no-match');
   for (const client of ['codex', 'claude-code']) {
@@ -322,9 +322,9 @@ test('real setup probe reports only aggregate outcomes and synthetic hooks retur
     const r = trigger();
     assert.equal(r.status, 0, r.stderr);
     assert.equal(JSON.parse(r.stderr).reason, 'delivered');
-    assert.doesNotMatch(r.stderr, /Atlas|4100|guide|unapproved/);
+    assert.doesNotMatch(r.stderr, /Atlas|\b4100\b|guide|unapproved/);
     assert.match(r.stdout, /reference/);
-    assert.doesNotMatch(r.stdout, /4100|not approved/);
+    assert.doesNotMatch(r.stdout, /\b4100\b|not approved/);
   }
   await f.commit('guide.md', f.fact(4200));
   assert.equal((await probe('Atlas', 2000)).recall.status, 'project');
@@ -455,6 +455,6 @@ test('the automatic hook reserves a project warning before choosing how much of 
   assert.ok(text.length <= 6000);
   assert.match(text, /do not match/);
   assert.match(text, /reference"/);
-  assert.doesNotMatch(text, /4100|xxx/);
+  assert.doesNotMatch(text, /\b4100\b|xxx/);
   assert.equal(JSON.parse(r.stderr).reason, 'delivered');
 });

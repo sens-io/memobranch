@@ -61,7 +61,7 @@ for (const wiki of [false, true])
       ] as const) {
         await git('switch', '-q', branch);
         const result = await v.recall('Atlas');
-        assert.match(result.text, /4100/);
+        assert.match(result.text, /\b4100\b/);
         const expected = current === from ? first.path : second.path;
         const prior = old === from ? first.path : second.path;
         const currentOnly = (text: string) => {
@@ -101,7 +101,7 @@ for (const wiki of [false, true])
           rows.map((r) => r.current),
           ['pass', 'citation']
         );
-        if (wiki) assert.match((await v.wikiQuery('Atlas')).answer, /4100/);
+        if (wiki) assert.match((await v.wikiQuery('Atlas')).answer, /\b4100\b/);
         assert.equal(await vaultHead(), atBoth);
       }
       assert.equal((await new MemoryVault(v.root).recall('Atlas')).text, '');
@@ -114,10 +114,10 @@ for (const wiki of [false, true])
       if (!wiki) {
         const next = await propose(4200);
         await v.reviewProject({ action: 'approve', candidate: next.id, commit: third, confirm: true });
-        assert.match((await v.recall('Atlas')).text, /4200/);
+        assert.match((await v.recall('Atlas')).text, /\b4200\b/);
         await git('switch', '-q', 'second');
-        assert.doesNotMatch((await v.recall('Atlas')).text, /4200/);
-        assert.match((await v.recall('Atlas')).text, /4100/);
+        assert.doesNotMatch((await v.recall('Atlas')).text, /\b4200\b/);
+        assert.match((await v.recall('Atlas')).text, /\b4100\b/);
       }
       assert.equal((await v.doctor()).healthy, true);
     }
@@ -155,7 +155,7 @@ test('shared-version review checks stale commits, claims, paths, permissions, an
   await assert.rejects(v.reviewProject({ ...payload, id, revision: 2 }), invalid);
   const status = await v.projectStatus();
   assert.ok(status.configured && !status.checks.find((c) => c.id === id)?.alternate);
-  assert.doesNotMatch((await v.recall('Atlas')).text, /4100/);
+  assert.doesNotMatch((await v.recall('Atlas')).text, /\b4100\b/);
 });
 
 test('Web rechecks both approvals concurrently and supports narrowing back to a single document', async (t) => {
@@ -360,8 +360,8 @@ test('a paragraph approval cannot create two answers for a previously reviewed v
   );
   await git('switch', '-q', 'third');
   const result = await v.recall('Atlas');
-  assert.match(result.text, /4200/);
-  assert.doesNotMatch(result.text, /4100/);
+  assert.match(result.text, /\b4200\b/);
+  assert.doesNotMatch(result.text, /\b4100\b/);
 });
 
 test('validity changes end an either-version exception, while unchanged dates do not', async (t) => {
@@ -370,7 +370,7 @@ test('validity changes end an either-version exception, while unchanged dates do
   await v.setMemoryValidity(id, { validFrom: null, validUntil: end, expectedRevision: 1 });
   await v.reviewProject({ ...both, revision: 2 });
   await v.setMemoryValidity(id, { validFrom: null, validUntil: end, expectedRevision: 3 });
-  assert.match((await v.recall('Atlas')).text, /4100/);
+  assert.match((await v.recall('Atlas')).text, /\b4100\b/);
   await v.setMemoryValidity(id, { validFrom: null, validUntil: null, expectedRevision: 3 });
   assert.equal((await v.recall('Atlas')).text, '');
   await git('switch', '-q', 'main');
@@ -383,7 +383,7 @@ test('validity changes end an either-version exception, while unchanged dates do
     sources: [{ id: from }],
     confirm: true,
   });
-  assert.match((await v.recall('Atlas')).text, /4100/);
+  assert.match((await v.recall('Atlas')).text, /\b4100\b/);
 });
 
 test('a no longer effective conflicting fact cannot block a fresh approval or return unreviewed on reactivation', async (t) => {
@@ -406,8 +406,8 @@ test('a no longer effective conflicting fact cannot block a fresh approval or re
   await git('switch', '-q', 'main');
   await v.setMemoryValidity(saved.id, { validFrom: null, validUntil: null, expectedRevision: saved.revision + 1 });
   await git('switch', '-q', 'second');
-  assert.match((await v.recall('Atlas')).text, /4100/);
-  assert.doesNotMatch((await v.recall('Atlas')).text, /4200/);
+  assert.match((await v.recall('Atlas')).text, /\b4100\b/);
+  assert.doesNotMatch((await v.recall('Atlas')).text, /\b4200\b/);
 });
 
 test('editing a source using the active evidence does not require declaring the historical one', async (t) => {
@@ -457,14 +457,14 @@ test('recompiling the original immutable source after a second-version edit keep
   assert.equal(proposed.pages[0]!.operation, 'create');
   assert.deepEqual(proposed.pages[0]!.after.evidence, [first.path]);
   await v.wikiApply(current.plan);
-  assert.match((await v.recall('Atlas')).text, /4100/);
+  assert.match((await v.recall('Atlas')).text, /\b4100\b/);
   assert.doesNotMatch((await v.recall('Atlas')).text, /only on checkout two/);
   assert.equal((await v.wikiIngest({ evidenceIds: [from] })).duplicate, true);
   await git('switch', '-q', 'second');
   const b = await v.recall('Atlas');
   assert.ok(b.wikiPages.some((p) => p.id === id));
   assert.match(b.text, /only on checkout two/);
-  assert.doesNotMatch(b.text, /4100/);
+  assert.doesNotMatch(b.text, /\b4100\b/);
 });
 
 test('a third text cannot activate conflicting paragraph approvals by dropping a duplicate suffix', async (t) => {
@@ -501,8 +501,8 @@ test('a third text cannot activate conflicting paragraph approvals by dropping a
   );
   await commit('guide.md', prefix);
   const result = await v.recall('Atlas');
-  assert.match(result.text, /4100/);
-  assert.doesNotMatch(result.text, /4200/);
+  assert.match(result.text, /\b4100\b/);
+  assert.doesNotMatch(result.text, /\b4200\b/);
 });
 
 test('a version whose interval ended cannot block the next candidate for that file', async (t) => {
@@ -524,8 +524,8 @@ test('a version whose interval ended cannot block the next candidate for that fi
   await v.reviewProject({ action: 'approve', candidate, commit: both.commit, confirm: true });
   await v.setMemoryValidity(b.id, { validFrom: null, validUntil: null, expectedRevision: b.revision + 1 });
   const result = await v.recall('Atlas');
-  assert.match(result.text, /4300/);
-  assert.doesNotMatch(result.text, /4100|4200/);
+  assert.match(result.text, /\b4300\b/);
+  assert.doesNotMatch(result.text, /\b4100\b|\b4200\b/);
 });
 
 test('an expired first fact needs another review before it can be extended over its replacement', async (t) => {
@@ -539,8 +539,8 @@ test('an expired first fact needs another review before it can be extended over 
   await v.reviewProject({ action: 'approve', candidate: (await propose(4300)).id, commit: initial, confirm: true });
   await v.setMemoryValidity(memoryId, { validFrom: null, validUntil: null, expectedRevision: 3 });
   const result = await v.recall('Atlas');
-  assert.match(result.text, /4300/);
-  assert.doesNotMatch(result.text, /4100/);
+  assert.match(result.text, /\b4300\b/);
+  assert.doesNotMatch(result.text, /\b4100\b/);
 });
 
 test('retiring a merged fact from the same file preserves both citations and admits a new version', async (t) => {
@@ -560,8 +560,8 @@ test('retiring a merged fact from the same file preserves both citations and adm
   assert.deepEqual(new Set(old.meta.evidence as string[]), new Set([first.path, second.path]));
   await v.setMemoryValidity(id, { validFrom: null, validUntil: null, expectedRevision: 4 });
   const result = await v.recall('Atlas');
-  assert.match(result.text, /4300/);
-  assert.doesNotMatch(result.text, /4100/);
+  assert.match(result.text, /\b4300\b/);
+  assert.doesNotMatch(result.text, /\b4100\b/);
 });
 
 test('a historical primary summary cannot hide a current independent version', async (t) => {
@@ -760,7 +760,7 @@ test('a repair cannot claim only a historical source while keeping current linea
   const repaired = await v.wikiLint({ semantic: true });
   assert.equal(repaired.semantic, 'available');
   await v.wikiApply(repaired.plans[0]);
-  assert.match((await v.recall('Atlas')).text, /4100/);
+  assert.match((await v.recall('Atlas')).text, /\b4100\b/);
 });
 
 test('an initial paragraph approval can lead to a current full summary and refreshed answer', async (t) => {
@@ -935,7 +935,7 @@ test('a new summary cannot silently inherit an outdated whole source from a para
   const revision = await v.git.run(['rev-parse', 'HEAD']);
   await assert.rejects(v.wikiIngest({ evidenceIds: [extra], apply: true }), invalid);
   assert.equal(await v.git.run(['rev-parse', 'HEAD']), revision);
-  assert.match((await v.recall('Atlas')).text, /4100/);
+  assert.match((await v.recall('Atlas')).text, /\b4100\b/);
 });
 
 test('a revised dependent answer only carries real current links into the repair plan', async (t) => {
