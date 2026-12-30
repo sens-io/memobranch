@@ -1,116 +1,46 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="MemoBranch Logo" width="156">
+<img src="assets/logo.png" alt="MemoBranch" width="104">
 
 # MemoBranch
 
-### Memory that branches with your agents.
+## Git for AI Agent Memory
 
 [English](README.md) · **简体中文**
 
-让 AI Agent 拥有可审计、可检索、可迁移的长期记忆
-
-**Markdown 是事实源 · Git 记录每次演化 · LLM 只做可选增强**
+给 AI 的记忆做版本控制。看它学到了什么，查原始证据，再决定要不要保留。
 
 <p>
-  <img src="https://img.shields.io/badge/version-1.1.0-6C63FF?style=flat-square" alt="Version 1.1.0">
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A520-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 20+">
-  <img src="https://img.shields.io/badge/TypeScript-6.x-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript">
-  <img src="https://img.shields.io/badge/Git-native-F05032?style=flat-square&logo=git&logoColor=white" alt="Git native">
-  <img src="https://img.shields.io/badge/MCP-ready-111827?style=flat-square" alt="MCP ready">
-  <img src="https://img.shields.io/badge/DeepSeek%20Harness-plugin-4D6BFE?style=flat-square" alt="DeepSeek Harness plugin">
   <a href="https://github.com/sens-io/memobranch/actions/workflows/ci.yml"><img src="https://github.com/sens-io/memobranch/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="openspec/changes/align-karpathy-llm-wiki/verification.md"><img src="https://img.shields.io/badge/local%20verification-documented-22C55E?style=flat-square" alt="Local verification documented"></a>
   <img src="https://img.shields.io/badge/license-MIT-2563EB?style=flat-square" alt="MIT License">
-  <a href="https://github.com/sens-io/memobranch/stargazers"><img src="https://img.shields.io/github/stars/sens-io/memobranch?style=flat-square&logo=github" alt="GitHub Stars"></a>
 </p>
 
-<p>
-  <a href="#-为什么需要它">为什么</a> •
-  <a href="#-核心能力">核心能力</a> •
-  <a href="#-快速开始">快速开始</a> •
-  <a href="#-web-管理界面">Web 管理</a> •
-  <a href="#-工作原理">工作原理</a> •
-  <a href="#-deepseek-harness-插件">DeepSeek Harness</a> •
-  <a href="#-mcp-接入">MCP 接入</a> •
-  <a href="#-生产运维">生产运维</a>
-</p>
+[快速开始](#-快速开始) · [接入 Agent](docs/integrations.md) · [记忆分支](docs/memory-branches.md) · [MCP](#-mcp-接入) · [生产运维](#-生产运维)
 
 </div>
 
----
+**“上周明明说备份只留 7 天，今天 Agent 怎么说要留 30 天？”** 在下一位 Agent 沿用这个说法之前，你需要知道，究竟是哪份资料变了。
 
-MemoBranch 是一个面向 AI Agent、面向生产场景的本地优先长期记忆层。它把对话中的证据、候选知识和正式记忆组织成一套可人工阅读的 Markdown Wiki，并用 Git 提供版本、归因、回滚与跨机器同步。
+MemoBranch 把长期记忆保存在本地 Markdown Wiki 中，用 Git 记录变更。你可以从一条结论追到原始证据，对比历史版本，遇到冲突时先审核再更新。
 
-它借鉴 [OpenKnowledge](https://github.com/inkeep/open-knowledge) 的 Git + LLM Wiki 思路并独立实现，不包含其源码。开发采用 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 的 proposal → specs → design → tasks → implementation → verification 工作流；各能力是否验收，以对应版本的验证记录为准。
+![在 MemoBranch 中审核记忆、查询原文并查看 Git 历史](docs/images/memobranch-demo.gif)
 
-> **核心设计约束：** LLM Wiki 以 [Karpathy 的方法](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)为准：持续编译和维护有来源、互相链接的知识，而不是仅做向量检索。跨来源增量编译、显式查询成果回存和语义 Lint 已通过本地功能验收与隔离独立审查；详见[核心设计](docs/design/llm-wiki-core.md)和[逐项验收记录](openspec/changes/align-karpathy-llm-wiki/verification.md)。本地验收不等于 GitHub 托管 CI、真实模型效果或生产发布验证。
-
-> [!IMPORTANT]
-> LLM 不是数据源。即使没有模型 API，捕获、审核、Git 版本、恢复、中文/英文检索、DeepSeek Harness 与 MCP 接入仍然可以完整工作。
-
-从原始资料到持续维护的知识网络，见 [Ingest / Query / Lint 使用指南](docs/wiki.md)：先查看多页待审计划，再显式应用；普通问答只读，答案回存和 Lint 修复均需单独授权。模型驱动的编译、问答和语义检查需要聊天模型，结构检查及原有记忆流程不依赖模型。
-
-## 💡 为什么需要它
-
-普通 Agent 记忆常常只有一个向量库：内容从哪里来、为什么可信、谁修改过、冲突如何处理，都很难回答。
-
-MemoBranch 把记忆变成一条可治理的知识链：
-
-```mermaid
-flowchart LR
-    A[对话 / 工具结果 / 人工输入] --> B[Evidence<br/>不可变证据]
-    B --> C[Candidate<br/>待审核候选]
-    C -->|批准 / 整合| D[Wiki Memory<br/>正式记忆]
-    C -->|证据不足 / 冲突| E[Review Queue<br/>人工处理]
-    D --> F[Lexical + Semantic + Graph<br/>混合检索]
-    F --> G[Agent Context<br/>按权限注入上下文]
-    D --> H[Git History<br/>归因 / 回滚 / 同步]
-```
-
-| 常见问题 | MemoBranch 的处理方式 |
-| --- | --- |
-| “这条记忆从哪里来？” | 每条正式记忆保留证据引用和 Git 历史 |
-| “新信息和旧信息冲突怎么办？” | 进入审核队列，不静默覆盖 |
-| “Agent 能不能自己声明管理员权限？” | 不能，身份与权限由服务端配置决定 |
-| “秘密会不会进 Git 或向量库？” | 敏感内容信封加密，逻辑键使用不透明路径，并排除出索引与生成文件 |
-| “写到一半进程崩了怎么办？” | 写前事务日志支持精确回滚或完整重放 |
-| “模型 API 挂了还能搜索吗？” | 自动降级到确定性的中英文词法检索 |
-
-## ✨ 核心能力
-
-| | 能力 | 说明 |
-| :---: | --- | --- |
-| 📚 | **Git-native Wiki** | Markdown 是权威数据；每次逻辑变更都有身份归因的 Git 提交 |
-| 🕸️ | **跨来源知识编译** | 规则和目录引导增量维护来源、实体、概念、综合、比较与查询页面；多页变更原子提交 |
-| 💬 | **有来源问答与回存** | 先导航再读取页面，答案绑定实际引用版本；显式保存保留来源限制和不确定性 |
-| 🧭 | **结构与语义维护** | 无模型也能检查结构；模型提供有证据的维护建议，修复需独立授权 |
-| 🧾 | **证据驱动记忆** | `evidence → candidates → wiki`，保留来源、置信度、条件与修订链 |
-| 🛡️ | **服务端访问控制** | 按 permission、scope、sensitivity、tenant 在读取内容前授权 |
-| 🔐 | **策略化信封加密** | 策略指定的任意敏感级别使用每记录 DEK + AES-256-GCM，并支持密码学擦除 |
-| 🔎 | **混合检索** | CJK/英文词法检索、可选 embeddings、Wiki 链接扩展与增量索引 |
-| 🔄 | **远端 Git 同步** | ahead/behind/diverged 状态、快进、常规合并、冲突中止和受控推送 |
-| 🧯 | **崩溃恢复** | 多文件写入先 journal，再原子替换；启动后自动回滚或重放 |
-| 🔌 | **CLI + Agent 插件** | CLI、MCP 与 DeepSeek Harness 原生插件，共享稳定错误和最小权限契约 |
-| 📈 | **生产可观测性** | 单实例维护服务、`/healthz`、Prometheus `/metrics`、脱敏审计 |
-| 🧩 | **OpenSpec 驱动** | proposal、规格、设计、任务、验证证据与归档完整留痕 |
-
-> [!NOTE]
-> 当前定位是“一租户一个 vault”的本地服务。Web 界面提供结构化管理，不支持任意编辑底层文件；不包含托管控制面、多租户数据库、分布式写入共识或自动语义冲突裁决。
+*演示使用虚构的 Atlas 项目资料，全程离线，无需模型密钥。*
 
 ## 🚀 快速开始
 
-### 先试用，再接入自己的资料库
-
-在 Node.js 20+ 和 Git 环境中运行以下命令，使用 1.1.0 自带的临时资料库。首次运行需要从 npm 下载软件包。
+安装 Node.js 20+ 和 Git 后，用一条命令启动临时资料库。首次运行会从 npm 下载演示包，无需模型密钥。
 
 ```bash
 npx --yes memobranch@1.1.0 demo
 ```
 
-打开终端显示的本机地址，在登录页输入同一次启动生成的令牌。去**审核队列**批准 Atlas 的恢复演练记录，再到 **LLM Wiki** 问「Atlas 每日备份保留多久？」。演示会展示来源原文，无需模型密钥。按 Ctrl+C 正常退出时删除演示资料，请只使用示例数据。
+1. 打开终端显示的本机地址，输入同一终端中的令牌。
+2. 在**审核队列**查看 Atlas 恢复演练的来源，批准后回到总览，正式记忆会从 1 条变成 2 条。
+3. 在 **LLM Wiki** 提问「Atlas 每日备份保留多久？」。离线演示会摘录写有 **7 天**的原文。打开**运维记录**查看 Git 提交历史。
 
-![MemoBranch 演示资料库的总览和操作用量](docs/images/web-overview.jpg)
+请只使用示例数据。按 Ctrl+C 正常退出后，临时资料库会自动删除。
 
 [演示指南](docs/demo.md) · [版本变化](CHANGELOG.md) · [客户端接入](docs/integrations.md)
 
@@ -128,7 +58,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-如需固定版本，使用 `npm install -g memobranch@1.1.0`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
+如需固定版本，可使用 `npm install -g memobranch@1.1.0`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
 
 #### 从源码安装（开发用途）
 
@@ -193,7 +123,66 @@ amem doctor --root ~/my-agent-memory --json
 
 Python 适配器、Compose 文件与评测脚本请从源码仓库获取。自动采集默认关闭，导入资料后仍需审核才能成为正式知识。
 
+## 💡 为什么需要它
+
+**像审查代码一样审查记忆。** 两个 Agent 可以基于同一份已批准的 Wiki 分别提出修改。[记忆分支](docs/memory-branches.md)保存加密的修改方案。审核者可以逐页评论、退回修改，或在全部页面获批后合并。只有合并才会更新 Wiki 和 Git 历史。创建方案不会新建 Git 分支，也不会复制原始证据。
+
+单条记忆的处理流程更简单。
+
+```mermaid
+flowchart LR
+    A[对话 / 工具结果 / 人工输入] --> B[Evidence<br/>不可变证据]
+    B --> C[Candidate<br/>待审核候选]
+    C -->|批准 / 整合| D[Wiki Memory<br/>正式记忆]
+    C -->|证据不足 / 冲突| E[Review Queue<br/>人工处理]
+    D --> F[Lexical + Semantic + Graph<br/>混合检索]
+    F --> G[Agent Context<br/>按权限注入上下文]
+    D --> H[Git History<br/>归因 / 回滚 / 同步]
+```
+
+| 常见问题 | MemoBranch 的处理方式 |
+| --- | --- |
+| “这条记忆从哪里来？” | 每条正式记忆保留证据引用和 Git 历史 |
+| “新信息和旧信息冲突怎么办？” | 进入审核队列，不静默覆盖 |
+| “Agent 能不能自己声明管理员权限？” | 不能，身份与权限由服务端配置决定 |
+| “秘密会不会进 Git 或向量库？” | 敏感内容信封加密，逻辑键使用不透明路径，并排除出索引与生成文件 |
+| “写到一半进程崩了怎么办？” | 写前事务日志支持精确回滚或完整重放 |
+| “模型 API 挂了还能搜索吗？” | 自动降级到确定性的中英文词法检索 |
+
+## ✨ 核心能力
+
+| | 能力 | 说明 |
+| :---: | --- | --- |
+| 📚 | **Git-native Wiki** | Markdown 是权威数据；每次逻辑变更都有身份归因的 Git 提交 |
+| 🕸️ | **跨来源知识编译** | 规则和目录引导增量维护来源、实体、概念、综合、比较与查询页面；多页变更原子提交 |
+| 💬 | **有来源问答与回存** | 先导航再读取页面，答案绑定实际引用版本；显式保存保留来源限制和不确定性 |
+| 🧭 | **结构与语义维护** | 无模型也能检查结构；模型提供有证据的维护建议，修复需独立授权 |
+| 🧾 | **证据驱动记忆** | `evidence → candidates → wiki`，保留来源、置信度、条件与修订链 |
+| 🛡️ | **服务端访问控制** | 按 permission、scope、sensitivity、tenant 在读取内容前授权 |
+| 🔐 | **策略化信封加密** | 策略指定的任意敏感级别使用每记录 DEK + AES-256-GCM，并支持密码学擦除 |
+| 🔎 | **混合检索** | CJK/英文词法检索、可选 embeddings、Wiki 链接扩展与增量索引 |
+| 🔄 | **远端 Git 同步** | ahead/behind/diverged 状态、快进、常规合并、冲突中止和受控推送 |
+| 🧯 | **崩溃恢复** | 多文件写入先 journal，再原子替换；启动后自动回滚或重放 |
+| 🔌 | **CLI + Agent 插件** | CLI、MCP 与 DeepSeek Harness 原生插件，共享稳定错误和最小权限契约 |
+| 📈 | **生产可观测性** | 单实例维护服务、`/healthz`、Prometheus `/metrics`、脱敏审计 |
+| 🧩 | **OpenSpec 驱动** | proposal、规格、设计、任务、验证证据与归档完整留痕 |
+
+> [!NOTE]
+> 当前定位是“一租户一个 vault”的本地服务。Web 界面提供结构化管理，不支持任意编辑底层文件；不包含托管控制面、多租户数据库、分布式写入共识或自动语义冲突裁决。
+
 ## 🏗 工作原理
+
+MemoBranch 是一个面向 AI Agent、面向生产场景的本地优先长期记忆层。它把对话中的证据、候选知识和正式记忆组织成一套可人工阅读的 Markdown Wiki，并用 Git 提供版本、归因、回滚与跨机器同步。
+
+它借鉴 [OpenKnowledge](https://github.com/inkeep/open-knowledge) 的 Git + LLM Wiki 思路并独立实现，不包含其源码。开发采用 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 的 proposal → specs → design → tasks → implementation → verification 工作流；各能力是否验收，以对应版本的验证记录为准。
+
+> **核心设计约束：** LLM Wiki 以 [Karpathy 的方法](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)为准：持续编译和维护有来源、互相链接的知识，而不是仅做向量检索。跨来源增量编译、显式查询成果回存和语义 Lint 已通过本地功能验收与隔离独立审查；详见[核心设计](docs/design/llm-wiki-core.md)和[逐项验收记录](openspec/changes/align-karpathy-llm-wiki/verification.md)。本地验收不等于 GitHub 托管 CI、真实模型效果或生产发布验证。
+
+> [!IMPORTANT]
+> LLM 不是数据源。即使没有模型 API，捕获、审核、Git 版本、恢复、中文/英文检索、DeepSeek Harness 与 MCP 接入仍然可以完整工作。
+
+从原始资料到持续维护的知识网络，见 [Ingest / Query / Lint 使用指南](docs/wiki.md)：先查看多页待审计划，再显式应用；普通问答只读，答案回存和 Lint 修复均需单独授权。模型驱动的编译、问答和语义检查需要聊天模型，结构检查及原有记忆流程不依赖模型。
+
 
 ### 系统架构
 
