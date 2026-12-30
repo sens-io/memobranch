@@ -15,6 +15,10 @@ A bound reader SHALL distinguish current Git evidence from changed, missing or u
 - **WHEN** a reviewer verifies one unchanged fact or Wiki page against a second imported version of the same bound file
 - **THEN** either reviewed text can support the record, only the matching evidence counts as current, and a third text, an edited claim or a changed approval basis does not inherit permission for both
 
+#### Scenario: Recheck a changed scope
+- **WHEN** an operator changes an effective interval on a two-version fact or a paragraph would also select a competing claim
+- **THEN** the earlier shared approval cannot authorize that change, expired alternatives cannot block a new review and the other branch retains its own supported knowledge
+
 ### Requirement: Private task continuation
 A handoff SHALL identify the receiving actor and project, distinguish observed from reported work, expire and convey no execution authority.
 

@@ -70,6 +70,11 @@ export const wikiQueryResultSchema = z.object({
   }).strict()).max(100).refine((citations) => new Set(citations.map((item) => item.key)).size === citations.length),
 }).strict();
 
+/** A source summary may need a separate page for another reviewed checkout.
+ * Its identity always retains the immutable evidence it summarizes. */
+export function sourcePageEvidence(key: string) {
+  return /^source:(ev-[a-f0-9]{12,64})(?::version:[a-f0-9]{24})?$/.exec(key)?.[1];
+}
 export function wikiPageId(key: string): string { return `wp-${sha256(key).slice(0, 24)}`; }
 export function wikiPagePath(key: string): string { return `wiki/pages/${wikiPageId(key)}.md`; }
 export function wikiRulesId(scope: string, sensitivity: string): string { return `wr-${sha256(`${scope}\0${sensitivity}`).slice(0, 24)}`; }
@@ -84,7 +89,7 @@ export function assertWikiDocument(document: MarkdownDocument<Record<string, unk
   const meta = document.meta;
   if (meta.type === 'wiki-page') {
     if (meta.id !== wikiPageId(meta.key as string) || document.path !== wikiPagePath(meta.key as string)) fail();
-    if (meta.pageType === 'source' && (!(meta.key as string).startsWith('source:') || !evidenceId.safeParse((meta.key as string).slice(7)).success)) fail();
+    if (meta.pageType === 'source' && !sourcePageEvidence(meta.key as string)) fail();
   } else {
     if (document.path !== `wiki/.meta/${meta.id}.md`) fail();
     if (meta.type === 'wiki-rules' && meta.id !== wikiRulesId(meta.scope as string, meta.sensitivity as string)) fail();

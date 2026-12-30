@@ -144,6 +144,32 @@ function paragraph(text: string, n: number) {
   return block && blocks.indexOf(block) === blocks.lastIndexOf(block) ? blocks.slice(0, n).join('\n\n') : undefined;
 }
 
+/** Paragraph reviews compare complete prefixes. Two prefixes of the
+ * same file can both be true only if the shorter one also matches the
+ * longer version. Compare both directions before accepting a new scope. */
+export function overlappingReferences(a: Reference, b: Reference, evidence: Map<string, Evidence>, project: ProjectSnapshot) {
+  const selections = (record: Reference) => {
+    const review = record.projectReview;
+    if (review?.historical) return [];
+    return record.evidence.flatMap(path => {
+      const item = evidence.get(path);
+      const uri = item?.meta.sourceUri;
+      if (!item || !uri?.startsWith('git+file:')) return [];
+      const name = project.path(uri);
+      const choice = review?.sources.find(s => s.id === item.meta.id);
+      if (!name || (review && !choice)) return [];
+      return [{ name, text: sourceBody(item), n: choice?.paragraph }];
+    });
+  };
+  const left = selections(a), right = selections(b);
+  const same = (x: typeof left[number], y: typeof left[number]) => {
+    if (!x.n) return x.text === y.text;
+    const anchor = paragraph(x.text, x.n);
+    return !!anchor && anchor === paragraph(y.text, x.n);
+  };
+  return left.some(x => right.some(y => x.name === y.name && (same(x, y) || same(y, x))));
+}
+
 export async function checkReferences(record: Reference, evidence: Map<string, Evidence>, project: ProjectSnapshot | undefined): Promise<ProjectDecision | undefined> {
   const review = record.projectReview;
   const refs = record.evidence.map(p => evidence.get(p));

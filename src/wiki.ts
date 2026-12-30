@@ -12,7 +12,7 @@ import { reviewDiff } from './review-diff.js';
 import { authorize, type Permission, type Principal } from './policy.js';
 import { scopes, sensitivities, type EvidenceMeta, type MarkdownDocument, type MemoryMeta, type Scope, type SearchHit, type Sensitivity, type VaultConfig } from './types.js';
 import { nowIso, sha256, unique } from './utils.js';
-import { assertWikiDocument, builtinWikiRuleId, wikiPageDraftSchema, wikiPlanSchema, wikiQueryResultSchema, wikiPageId, wikiPagePath, wikiReceiptId, wikiIntegrationReceiptId, wikiRulesId } from './wiki-schema.js';
+import { assertWikiDocument, sourcePageEvidence, builtinWikiRuleId, wikiPageDraftSchema, wikiPlanSchema, wikiQueryResultSchema, wikiPageId, wikiPagePath, wikiReceiptId, wikiIntegrationReceiptId, wikiRulesId } from './wiki-schema.js';
 import type { WikiCatalogEntry, WikiCitation, WikiLintIssue, WikiLintResult, WikiPageDraft, WikiPageMeta, WikiPlan, WikiPreview, WikiQueryResult, WikiReceiptMeta, WikiReviewVersion, WikiRulesMeta } from './wiki-types.js';
 import { assertMergeTime, type WikiMergeOptions, type WikiMergeOrigin } from './wiki-merge.js';
 import { assertWikiIntegrationPlanSize, assertWikiIntegrationTime, type WikiIntegrationOptions } from './wiki-integration.js';
@@ -159,7 +159,9 @@ export class WikiEngine {
     // Always include existing source summaries even if navigation overlooked them.
     for (const id of input.evidenceIds) {
       const key = `source:${id}`;
-      if (state.eligible.has(key) && !selected.includes(key)) selected.push(key);
+      const target = state.eligible.has(key) ? key : [...state.eligible.values()].find(page =>
+        page.meta.pageType === 'source' && sourcePageEvidence(page.meta.key) === id)?.meta.key;
+      if (target && !selected.includes(target)) selected.push(target);
     }
     if (selected.length > (input.maxPages ?? 20)) fail('Wiki selection exceeds the page budget');
     const context = this.context(state, selected, sources);
@@ -171,7 +173,15 @@ export class WikiEngine {
     const aliases = new Map<string,string>();
     if (state.changed && (ordinaryOnly || sources.some(s => s.meta.sourceUri?.startsWith('git+file:')))) {
       for (const page of response.pages) {
-        if (page.pageType === 'source' || page.key.startsWith('legacy:') || !state.changed.has(page.key)) continue;
+        if (page.key.startsWith('legacy:') || !state.changed.has(page.key)) continue;
+        if (page.pageType === 'source') {
+          const id = sourcePageEvidence(page.key);
+          // Only the host can allocate a version key for a real current input.
+          if (!id || page.key !== 'source:' + id || !state.project ||
+              !sources.some(s => s.meta.id === id && s.meta.sourceUri?.startsWith('git+file:'))) continue;
+          const existing = [...state.eligible.values()].find(p => p.meta.pageType === 'source' && sourcePageEvidence(p.meta.key) === id);
+          if (existing) { aliases.set(page.key, existing.meta.key); continue; }
+        }
         const suffix = sha256(stable([page.key, [...input.evidenceIds].sort()])).slice(0, 24);
         aliases.set(page.key, page.key.slice(0, 166) + ':version:' + suffix);
       }
@@ -805,8 +815,8 @@ export class WikiEngine {
     if (page.meta.expiresAt && Date.parse(page.meta.expiresAt) <= Date.now()) return 'expired';
     if (!page.meta.evidence.length) return 'missing-source';
     if (page.meta.pageType === 'source') {
-      const source = state.evidence.get(page.meta.key.slice(7));
-      if (!page.meta.key.startsWith('source:') || !source || !page.meta.evidence.includes(source.path)) return 'missing-source';
+      const source = state.evidence.get(sourcePageEvidence(page.meta.key) ?? '');
+      if (!source || !page.meta.evidence.includes(source.path)) return 'missing-source';
     }
     const dependencies: Array<{ scope: Scope; sensitivity: Sensitivity }> = [];
     for (const path of page.meta.evidence) {
@@ -903,6 +913,9 @@ export class WikiEngine {
     const { blocked, report, history } = await projectChecks(this.port.project && { ...this.port.project, mode: 'enforce' }, [...state.eligible.values()], evidence, state.project);
     state.notice = projectNotice(report);
     state.history = history;
+    for (const page of state.eligible.values()) if (page.meta.key.startsWith('legacy:') && history.has(page.meta.id)) {
+      page.meta.summary = readingSources(page, history).body.replace(/\s+/g, ' ').slice(0, 500);
+    }
     const changed = new Set(report.checks.filter(c => c.status === 'changed' || c.status === 'missing').map(c => c.id));
     if (state.ordinaryOnly) {
       const old = olderExternalReferences(state.evidence.values());
@@ -1115,7 +1128,21 @@ export class WikiEngine {
       for (const boundary of imported) assertWikiImportTime(boundary);
       const labels = restrictions([...evidence.map((item) => item.meta as unknown as EvidenceMeta), ...context.map((item) => item.meta), ...state.rules.map((item) => item.meta), ...(plan.merge ? [plan.merge] : []), ...(plan.integration ? [plan.integration] : [])]);
       authorize(this.port.principal, permission, { ...labels, tenantId: state.config.tenantId });
-      if (draft.pageType === 'source' && (!draft.key.startsWith('source:') || !draft.evidenceIds.includes(draft.key.slice(7)))) fail('Source page identity must name its immutable input');
+      if (draft.pageType === 'source') {
+        const id = sourcePageEvidence(draft.key);
+        const original = state.evidence.get(id ?? '');
+        const retained = original && old && state.history?.get(old.meta.id)?.has(original.path) &&
+          declared.some(s => s.meta.sourceUri === original.meta.sourceUri && old.meta.evidence.includes(s.path) &&
+            !state.history?.get(old.meta.id)?.has(s.path));
+        if (!id || !original || (!draft.evidenceIds.includes(id) && !retained)) fail('Source page identity must name its immutable input');
+        if (!old && draft.key !== 'source:' + id) {
+          const root = 'source:' + id;
+          const suffix = sha256(stable([root, [...plan.sourceIds].sort()])).slice(0, 24);
+          if (!state.project || plan.kind !== 'compile' || !plan.sourceIds.includes(id) || !state.changed?.has(root) ||
+              !original.meta.sourceUri?.startsWith('git+file:') || draft.key !== root + ':version:' + suffix)
+            fail('Invalid project source version');
+        }
+      }
       const expires = [draft.expiresAt, plan.merge?.expiresAt, ...context.map((item) => item.meta.expiresAt), ...imported.map(item => item.expiresAt)].filter((value): value is string => Boolean(value)).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
       const dependencies = Object.fromEntries(context.filter((item) => item.meta.key !== draft.key).map((item) => [item.meta.key, item.meta.revision]));
       const rules = ruleVersions(state);
@@ -1339,7 +1366,7 @@ export function renderPublicWikiCatalog(documents: Document[]): string {
     if (page.meta.projectReview || page.meta.evidence.some(path => safe.get(path)?.meta.type !== 'evidence' ||
         String(safe.get(path)?.meta.sourceUri).startsWith('git+file:'))) return false;
     if (page.meta.evidence.some(path => { const boundary = imported.get(path); return boundary && (safe.get(page.path)?.meta.type === 'memory' || !wikiImportSupportsPage(boundary, page.meta)); })) return false;
-    if (page.meta.pageType === 'source' && !page.meta.evidence.some((path) => safe.get(path)?.meta.id === page.meta.key.slice(7))) return false;
+    if (page.meta.pageType === 'source' && !page.meta.evidence.some((path) => safe.get(path)?.meta.id === sourcePageEvidence(page.meta.key))) return false;
     if (Object.keys(page.meta.rules).some((id) => !(id === builtinWikiRuleId && page.meta.rules[id] === 1) && ![...safe.values()].some((document) => document.meta.type === 'wiki-rules' && document.meta.id === id && Number(document.meta.revision) >= page.meta.rules[id]!))) return false;
     try {
       for (const link of wikiLocalLinks(page.body)) {

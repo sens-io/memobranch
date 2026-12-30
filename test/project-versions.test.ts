@@ -283,3 +283,183 @@ test('an older version of another source remains required after a second file is
   );
   assert.ok(!(await v.recall('Atlas')).wikiPages.some((p) => p.id === page));
 });
+
+test('ordinary memory links, Wiki navigation and the model summary use current filenames only', async (t) => {
+  const { v, both, llm, first, second } = await versions(t);
+  await v.reviewProject(both);
+  const original = llm.wiki;
+  const observed: string[] = [];
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], data: object) => {
+    const input = data as { catalog?: { summary: string }[]; pages?: { summary: string; body: string }[] };
+    observed.push(
+      ...(input.catalog ?? []).map((p) => p.summary),
+      ...(input.pages ?? []).flatMap((p) => [p.body, p.summary])
+    );
+    const reply = await original<any>(op, data);
+    if (op === 'query') reply.answer = 'Atlas on port 4100';
+    return reply as T;
+  };
+  const recall = await v.recall('Atlas');
+  const answer = await v.wikiQuery('Atlas');
+  assert.deepEqual(answer.citations[0]!.evidence, [second.path]);
+  assert.ok(observed.length >= 4);
+  assert.ok(observed.every((text) => !text.includes(first.path.split('/').pop()!)));
+  assert.deepEqual(recall.memories[0]!.links, [second.path]);
+});
+
+test('a current, explicitly reviewed version of a source summary can refresh a saved question', async (t) => {
+  const { vault: v, git, commit, fact, capture } = await projectFixture(t);
+  const from = String((await capture()).meta.id);
+  await v.wikiIngest({ evidenceIds: [from], apply: true });
+  const { plan } = await v.wikiFile(await v.wikiQuery('Which port?'), { title: 'Local Atlas port', apply: true });
+  await v.projectImpact({ action: 'watch', pageId: wikiPageId(plan.query!.key), revision: 1, confirm: true });
+  await git('switch', '-qc', 'alternate');
+  const sha = await commit('guide.md', 'Conditions\n\n' + fact(4100));
+  const to = String((await capture()).meta.id);
+  await v.reviewProject({
+    action: 'both',
+    id: wikiPageId('source:' + from),
+    revision: 1,
+    commit: sha,
+    from,
+    to,
+    confirm: true,
+  });
+  const changes = await v.projectImpact({ action: 'list' });
+  assert.ok(changes.action === 'list');
+  const review = changes.watches[0]!;
+  assert.ok(review.ready);
+  const next = await v.projectImpact({ action: 'refresh', id: review.id, version: review.version, confirm: true });
+  assert.ok(next.action === 'refresh');
+  assert.deepEqual(next.answer.citations[0]!.evidence, [String((await v.get(to)).path)]);
+  await v.wikiApply(next.plan);
+  const done = await v.projectImpact({ action: 'list' });
+  assert.ok(done.action === 'list' && !done.watches[0]!.changed);
+});
+
+test('a paragraph approval cannot create two answers for a previously reviewed version', async (t) => {
+  const { v, git, commit, fact, both, propose, to, id } = await versions(t);
+  await v.reviewProject(both);
+  await git('switch', '-qc', 'third');
+  const c = await commit('guide.md', 'Atlas local development\n\n' + fact(4200));
+  await v.reviewProject({ action: 'approve', candidate: (await propose(4200)).id, commit: c, confirm: true });
+  await git('switch', '-q', 'second');
+  await assert.rejects(
+    v.reviewProject({
+      action: 'review',
+      id,
+      revision: 2,
+      commit: both.commit,
+      sources: [{ id: to, paragraph: 1 }],
+      confirm: true,
+    }),
+    invalid
+  );
+  await git('switch', '-q', 'third');
+  const result = await v.recall('Atlas');
+  assert.match(result.text, /4200/);
+  assert.doesNotMatch(result.text, /4100/);
+});
+
+test('validity changes end an either-version exception, while unchanged dates do not', async (t) => {
+  const { v, git, both, id, from, initial } = await versions(t);
+  const end = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+  await v.setMemoryValidity(id, { validFrom: null, validUntil: end, expectedRevision: 1 });
+  await v.reviewProject({ ...both, revision: 2 });
+  await v.setMemoryValidity(id, { validFrom: null, validUntil: end, expectedRevision: 3 });
+  assert.match((await v.recall('Atlas')).text, /4100/);
+  await v.setMemoryValidity(id, { validFrom: null, validUntil: null, expectedRevision: 3 });
+  assert.equal((await v.recall('Atlas')).text, '');
+  await git('switch', '-q', 'main');
+  assert.equal((await v.recall('Atlas')).text, '');
+  await v.reviewProject({
+    action: 'review',
+    id,
+    revision: 4,
+    commit: initial,
+    sources: [{ id: from }],
+    confirm: true,
+  });
+  assert.match((await v.recall('Atlas')).text, /4100/);
+});
+
+test('a no longer effective conflicting fact cannot block a fresh approval or return unreviewed on reactivation', async (t) => {
+  const { v, id, both, propose, git } = await versions(t);
+  const saved = await v.reviewProject({
+    action: 'approve',
+    candidate: (await propose(4200)).id,
+    commit: both.commit,
+    confirm: true,
+  });
+  const bounds = {
+    validFrom: null,
+    validUntil: new Date(Date.now() - 1000).toISOString(),
+    expectedRevision: saved.revision,
+  };
+  await v.setMemoryValidity(saved.id, bounds);
+  const view = await v.projectStatus();
+  assert.ok(view.configured && view.checks.find((p) => p.id === id)?.alternate);
+  await v.reviewProject({ ...both, revision: 2 });
+  await git('switch', '-q', 'main');
+  await v.setMemoryValidity(saved.id, { validFrom: null, validUntil: null, expectedRevision: saved.revision + 1 });
+  await git('switch', '-q', 'second');
+  assert.match((await v.recall('Atlas')).text, /4100/);
+  assert.doesNotMatch((await v.recall('Atlas')).text, /4200/);
+});
+
+test('editing a source using the active evidence does not require declaring the historical one', async (t) => {
+  const { v, from, to, both, llm, git } = await versions(t, true);
+  await v.reviewProject(both);
+  const key = 'source:' + from,
+    original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], arg: object) => {
+    const response = await original<any>(op, arg);
+    if (op === 'compile') {
+      const src = response.pages[0];
+      response.pages.push({ ...src, key, body: 'Atlas only on checkout two.', evidenceIds: [to, ...src.evidenceIds] });
+    }
+    return response as T;
+  };
+  const { plan } = await v.wikiCorrect(key, 'Confirm branch two only.');
+  await v.wikiApply(plan);
+  assert.match((await v.recall('Atlas')).text, /only on checkout two/);
+  await git('switch', '-q', 'main');
+  assert.doesNotMatch((await v.recall('Atlas')).text, /only on checkout two/);
+});
+
+test('recompiling the original immutable source after a second-version edit keeps both branch answers', async (t) => {
+  const { v, both, id, from, to, llm, git, first } = await versions(t, true);
+  await v.reviewProject(both);
+  const key = 'source:' + from,
+    original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], arg: object) => {
+    const response = await original<any>(op, arg);
+    if (op === 'compile') {
+      const src = response.pages[0];
+      response.pages.push({
+        ...src,
+        key,
+        body: 'Atlas only on checkout two.',
+        evidenceIds: [from, to, ...src.evidenceIds],
+      });
+    }
+    return response as T;
+  };
+  await v.wikiApply((await v.wikiCorrect(key, 'Confirm branch two only.')).plan);
+  llm.wiki = original;
+  await git('switch', '-q', 'main');
+  const current = await v.wikiIngest({ evidenceIds: [from] });
+  assert.ok(current.plan);
+  const proposed = await v.wikiPreview(current.plan);
+  assert.equal(proposed.pages[0]!.operation, 'create');
+  assert.deepEqual(proposed.pages[0]!.after.evidence, [first.path]);
+  await v.wikiApply(current.plan);
+  assert.match((await v.recall('Atlas')).text, /4100/);
+  assert.doesNotMatch((await v.recall('Atlas')).text, /only on checkout two/);
+  assert.equal((await v.wikiIngest({ evidenceIds: [from] })).duplicate, true);
+  await git('switch', '-q', 'second');
+  const b = await v.recall('Atlas');
+  assert.ok(b.wikiPages.some((p) => p.id === id));
+  assert.match(b.text, /only on checkout two/);
+  assert.doesNotMatch(b.text, /4100/);
+});

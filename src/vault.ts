@@ -4,7 +4,7 @@ import { activeNow, contextBlock, contextSummary, currentDetail, expansionSchema
 import { projectImpact } from './project-impact.js';
 import { checkMemory } from './project-check.js';
 import { handoff } from './handoff.js';
-import { checkReferences, openProject, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectSnapshot, type ProjectPage } from './git-project.js';
+import { checkReferences, openProject, overlappingReferences, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectSnapshot, type ProjectPage } from './git-project.js';
 import { memoryBranch } from './memory-branch.js';
 import { inspectGraph, graphInput } from './wiki-graph.js';
 import { inspectRecall, debugOptions, type RecallDecision } from './recall-debug.js';
@@ -450,9 +450,10 @@ export class MemoryVault {
   private async hasCurrentAlternative(meta: MemoryMeta, pages: ProjectPage[], evidence: Map<string, MarkdownDocument<EvidenceMeta>>,
       project: ProjectSnapshot) {
     for (const { meta: other } of await this.matchingMemories(meta, pages, evidence)) {
-      if (other.id === meta.id) continue;
+      if (other.id === meta.id || (other.expiresAt && Date.parse(other.expiresAt) <= Date.now()) ||
+          (other.validUntil && Date.parse(other.validUntil) <= Date.now())) continue;
       const status = (await checkReferences(other, evidence, project))?.status;
-      if (!status || status === 'current') return true;
+      if (!status || status === 'current' || overlappingReferences(meta, other, evidence, project)) return true;
     }
     return false;
   }
@@ -474,7 +475,9 @@ export class MemoryVault {
     const next = byDigest.get(evidenceDigest(source.meta.scope, source.meta.sensitivity, uri, current));
     if (!next || next.meta.sourceUri !== uri || sourceBody(next) !== current || next.meta.id === source.meta.id ||
         (!m.evidence.includes(next.path) && m.evidence.length >= 100)) return;
-    if (m.type === 'memory' && await this.hasCurrentAlternative(m, pages, evidence, project)) return;
+    const projectReview = { projectId: project.projectId, commit: project.commit, historical: false, either: true as const,
+      sources: [{ id: source.meta.id }, { id: next.meta.id }] };
+    if (m.type === 'memory' && await this.hasCurrentAlternative({ ...m, projectReview, evidence: unique([...m.evidence, next.path]) }, pages, evidence, project)) return;
     return { from: source.meta.id, to: next.meta.id, next };
   }
 
@@ -566,8 +569,8 @@ export class MemoryVault {
           reviewed = page;
         } else {
           if (action.sources.some(s => !git.some(g => g.meta.id === s.id))) projectError();
-          if (meta.type === 'memory' && !action.historical && await this.hasCurrentAlternative(meta, pages, evidence, project)) projectError();
           meta.projectReview = { ...base, sources: action.sources, historical: action.historical };
+          if (meta.type === 'memory' && !action.historical && await this.hasCurrentAlternative(meta, pages, evidence, project)) projectError();
         }
         const expected = meta.projectReview.historical ? 'historical' : 'current';
         if ((await checkReferences(meta, evidence, project))?.status !== expected) projectError();
@@ -1633,7 +1636,8 @@ export class MemoryVault {
       if (records.some(item => (candidates || returned.has(item.record.id)) && !activeNow(item.document))) missingReference();
       return { text: packed.text, truncated: packed.truncated, budget: packed.budget, ...(checked && { project: checked.report }),
         ...(packed.budget.levels && {diagnostic:contextSummary(packed.budget,checked?.report)}),
-        memories: records.filter(item => selected.has(item.record.id) && item.ordinary).map(({ hit, record }) => ({ ...hit, snippet: record.body })),
+        memories: records.filter(item => selected.has(item.record.id) && item.ordinary).map(({ hit, record }) => ({
+          ...hit, snippet: record.body, links: hit.links.filter(path => !checked?.history.get(record.id)?.has(path)) })),
         wikiPages: records.filter(item => selected.has(item.record.id) && !item.ordinary).map(item => item.record) };
     });
   }
@@ -1695,6 +1699,13 @@ export class MemoryVault {
       if (memory.meta.revision !== parsed.data.expectedRevision) throw new AgentMemoryError('VALIDATION_FAILED', 'Memory revision changed; inspect it again before annotating');
       await this.assertEvidenceReferences(memory.meta.evidence, 'review');
       if (memory.meta.validFrom === bounds.validFrom && memory.meta.validUntil === bounds.validUntil) return memory.meta.revision;
+      // A changed scope is a different assertion. A previously ineligible
+      // version may also have been replaced while its validity had ended.
+      if (memory.meta.projectReview && (memory.meta.projectReview.either ||
+          (memory.meta.validUntil && Date.parse(memory.meta.validUntil) <= Date.now()))) {
+        delete memory.meta.projectReview.either;
+        memory.meta.projectReview.historical = true;
+      }
       delete memory.meta.validFrom;
       delete memory.meta.validUntil;
       Object.assign(memory.meta, bounds);

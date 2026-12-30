@@ -12,7 +12,7 @@ import { WikiJobStore, wikiJobIdSchema } from './wiki-job-store.js';
 import { stableWikiJson } from './wiki-proof.js';
 import { nowIso, sha256 } from './utils.js';
 import type { EvidenceMeta, MarkdownDocument } from './types.js';
-import { wikiPageId } from './wiki-schema.js';
+import { sourcePageEvidence, wikiPageId } from './wiki-schema.js';
 import type { WikiEngine } from './wiki.js';
 import type { MemoryVault } from './vault.js';
 
@@ -296,10 +296,24 @@ export async function projectImpact(
       );
       // A source summary can have incidental evidence inherited from the catalog.
       // Its own immutable identity must match the replacement under consideration.
-      const directSupport = (p: ProjectPage, e: Evidence) =>
-        p.meta.type === 'wiki-page' && p.meta.pageType === 'source'
-          ? p.meta.key === 'source:' + e.meta.id
-          : p.meta.evidence.includes(e.path);
+      const byEvidenceId = new Map(evidence.map((e) => [e.meta.id, e]));
+      const directSupport = (p: ProjectPage, e: Evidence) => {
+        const m = p.meta;
+        if (m.type !== 'wiki-page' || m.pageType !== 'source') return m.evidence.includes(e.path);
+        const primary = byEvidenceId.get(sourcePageEvidence(m.key) ?? '');
+        if (!primary) return false;
+        if (primary.meta.id === e.meta.id) return true;
+        // An explicit same-file version is direct support. A coincidental
+        // catalog reference (including another Git document) is not.
+        return (
+          primary.meta.sourceUri?.startsWith('git+file:') &&
+          primary.meta.sourceUri === e.meta.sourceUri &&
+          primary.meta.scope === e.meta.scope &&
+          primary.meta.sensitivity === e.meta.sensitivity &&
+          m.projectReview?.sources.some((s) => s.id === e.meta.id) &&
+          decisions.get(m.id)?.sources.some((s) => s.id === e.meta.id && s.status === 'current')
+        );
+      };
       const selected = (w: Watch) => {
         const prior = w.pending?.find((p) => stored.has(p.pageId + '.md'));
         if (prior) {
