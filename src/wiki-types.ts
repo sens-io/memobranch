@@ -4,6 +4,7 @@ import type { WikiMergeOrigin } from './wiki-merge.js';
 import type { WikiIntegrationOrigin } from './wiki-integration.js';
 
 export interface WikiReviewVersion {
+  projectReview?: import('./git-project.js').ProjectReview;
   revision: number;
   body: string;
   status: WikiPageMeta['status'];
@@ -151,6 +152,7 @@ export interface WikiCitation {
 }
 
 export interface WikiQueryResult {
+  project?: WikiPlan['project'];
   answer: string;
   citations: WikiCitation[];
   uncertainty: string[];

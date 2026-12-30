@@ -1,4 +1,4 @@
-import { checkReferences, openProject, projectAction, projectChecks, projectError, sourceBody, type GitProject, type ProjectReport, type ProjectPage } from './git-project.js';
+import { checkReferences, openProject, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectPage } from './git-project.js';
 import { memoryBranch } from './memory-branch.js';
 import { inspectGraph, graphInput } from './wiki-graph.js';
 import { inspectRecall, debugOptions, type RecallDecision } from './recall-debug.js';
@@ -389,10 +389,21 @@ export class MemoryVault {
       const snapshot = await openProject(this.project);
       const pages = await this.wikiEngine().referencePages({});
       const evidence = await this.readDirectory<EvidenceMeta>('evidence', 'read', {});
-      const { report } = await projectChecks(this.project, pages, new Map(evidence.map(e => [e.path, e])), snapshot);
+      const byPath = new Map(evidence.map(e => [e.path, e]));
+      const { report } = await projectChecks(this.project, pages, byPath, snapshot);
+      const candidates: string[] = [];
+      if (this.principal.permissions.some(p => p === 'admin' || p === 'review')) {
+        for (const { meta } of await this.readDirectory<CandidateMeta>('candidates', 'read', {})) {
+          if (meta.status !== 'pending') continue;
+          const refs = meta.evidence.map(path => byPath.get(path));
+          if (refs.includes(undefined)) continue;
+          const git = refs.filter(source => source?.meta.sourceUri?.startsWith('git+file:'));
+          if (git.length === 1 && await snapshot.text(git[0]!.meta.sourceUri!) === sourceBody(git[0]!)) candidates.push(meta.id);
+        }
+      }
       await snapshot.validate();
       const titles = new Map(pages.map(({ meta }) => [meta.id, meta.type === 'memory' ? meta.key : meta.title]));
-      return { configured: true as const, ...report, checks: report.checks.map(item => ({ ...item, title: titles.get(item.id) })) };
+      return { configured: true as const, candidates, ...report, checks: report.checks.map(item => ({ ...item, title: titles.get(item.id) })) };
     });
   }
 
@@ -415,9 +426,9 @@ export class MemoryVault {
       };
       const base = { projectId: project.projectId, commit: project.commit, historical: false };
       const pages = (await this.readDirectory<MemoryMeta | WikiPageMeta>('wiki', 'read', {}))
-        .filter(p => (p.meta.type === 'memory' || p.meta.type === 'wiki-page') && p.meta.status === 'active');
+        .filter(p => (p.meta.type === 'memory' || p.meta.type === 'wiki-page') && ['active','conflicted'].includes(p.meta.status));
       if (action.action === 'review') {
-        const page = pages.find(p => p.meta.id === action.id) ?? projectError();
+        const page = pages.find(p => p.meta.id === action.id && p.meta.status === 'active') ?? projectError();
         const meta = page.meta;
         authorize(this.principal, 'review', meta);
         const git = gitSources(meta.evidence);
@@ -454,7 +465,7 @@ export class MemoryVault {
         authorize(this.principal, 'review', m);
         const prior = gitSources(m.evidence);
         if (prior.length !== 1 || prior[0]!.meta.sourceUri !== sources[0]!.meta.sourceUri ||
-            (await checkReferences(m, evidence, project))?.status !== 'changed') projectError();
+            m.status === 'conflicted' || !['changed', 'historical'].includes((await checkReferences(m, evidence, project))?.status ?? '')) projectError();
         if (!m.projectReview) {
           m.projectReview = { ...base, sources: [{ id: prior[0]!.meta.id }] };
           m.revision++; m.updatedAt = nowIso();
@@ -473,13 +484,27 @@ export class MemoryVault {
   }
 
   private async checkedProject(pages: ProjectPage[], options: SearchOptions) {
-    const checked = this.project ? pages : pages.filter(p => p.meta.projectReview);
-    if (!checked.length && !this.project) return undefined;
+    const targets = new Set(pages.map(p => p.meta.id));
+    const checked = [...pages];
+    if (pages.some(p => p.meta.type === 'wiki-page' && (p.meta.links.length || Object.keys(p.meta.dependencies).length))) {
+      const byKey = new Map((await this.wikiEngine().referencePages(options)).map(p =>
+        [p.meta.type === 'memory' ? 'legacy:' + p.meta.id : p.meta.key, p]));
+      const seen = new Set(targets);
+      for (const { meta } of checked) if (meta.type === 'wiki-page') {
+        for (const key of [...meta.links, ...Object.keys(meta.dependencies)]) {
+          const page = byKey.get(key) ?? projectError();
+          if (!seen.has(page.meta.id)) { seen.add(page.meta.id); checked.push(page); }
+        }
+      }
+    }
+    if (!this.project && !checked.some(p => p.meta.projectReview)) return undefined;
     const evidence = new Map<string, MarkdownDocument<EvidenceMeta>>();
     for (const path of unique(checked.flatMap(p => p.meta.evidence))) {
       evidence.set(path, await this.readDocument<EvidenceMeta>(path, 'read', options));
     }
-    return projectChecks(this.project, checked, evidence);
+    const result = await projectChecks(this.project, checked, evidence);
+    result.report.checks = result.report.checks.filter(c => targets.has(c.id));
+    return result;
   }
 
   async memoryBranch(input: unknown) {
@@ -1248,6 +1273,10 @@ export class MemoryVault {
   }
 
   async searchDetailed(query: string, options: SearchOptions = {}): Promise<SearchResult> {
+    return this.rankedSearch(query, options, false);
+  }
+
+  private async rankedSearch(query: string, options: SearchOptions, beforeFilter: boolean): Promise<SearchResult> {
     this.assertInitialized();
     const config = await this.config();
     authorize(this.principal, 'read', { tenantId: config.tenantId });
@@ -1255,10 +1284,10 @@ export class MemoryVault {
     if (!normalized) throw new AgentMemoryError('VALIDATION_FAILED', 'A search query is required');
     if (normalized.length > config.limits.maxQueryCharacters) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Search query exceeds the configured limit');
     const index = this.searchIndex(config);
-    const result = await index.search(normalized, { ...options, principal: this.principal });
+    const result = await index.search(normalized, { ...options, principal: this.principal }, beforeFilter);
     if (existsSync(join(this.root, 'wiki', 'pages'))) {
-      const wikiHits = await this.wikiEngine().search(normalized, options);
-      const limit = Math.max(1, Math.min(options.limit ?? 8, config.limits.maxResults));
+      const wikiHits = await this.wikiEngine().search(normalized, beforeFilter ? { ...options, limit: Number.MAX_SAFE_INTEGER } : options);
+      const limit = beforeFilter ? Number.MAX_SAFE_INTEGER : Math.max(1, Math.min(options.limit ?? 8, config.limits.maxResults));
       result.hits = [...result.hits, ...wikiHits].sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit);
     }
     if (result.indexRebuilt) await this.telemetry.increment('index_rebuilds');
@@ -1388,8 +1417,8 @@ export class MemoryVault {
         records.sort((a, b) => b.hit.score - a.hit.score);
         const limit = options.limit ?? 8;
         if (!Number.isSafeInteger(limit) || limit < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid adaptive recall limit');
-        limited = records.splice(limit);
-      } else if (this.project) limited = records.splice(Math.max(1, options.limit ?? 8));
+        limited = records.splice(Math.min(limit, config.limits.maxResults));
+      } else if (this.project) limited = records.splice(Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
       const packed = packContext(records.map(({ record }) => ({ id: record.id, section: 'retrieved', text: JSON.stringify(record) })),
         { ...options, maxCharacters: Math.min(requested, config.limits.maxContextCharacters) });
       const selected = new Set(packed.selected.map(block => block.id));
@@ -1414,7 +1443,7 @@ export class MemoryVault {
 
   /** Caller owns a settled read, so every selected record uses the same canonical snapshot. */
   private async recallRecords(query: string, options: SearchOptions) {
-      const hits = await this.search(query, { ...options, includeCandidates: false, includeEvidence: false, expandLinks: false });
+      const hits = (await this.rankedSearch(query, { ...options, includeCandidates: false, includeEvidence: false, expandLinks: false }, !!this.project)).hits;
       const pages = new Map((await this.wikiEngine().recallPages(hits.filter(hit => hit.path.startsWith('wiki/pages/')).map(hit => hit.id), options)).map(page => [page.meta.id, page]));
       const memories = new Map((await Promise.all(hits.filter(hit => !hit.path.startsWith('wiki/pages/')).map(hit => this.readDocument<MemoryMeta>(hit.path))))
         .filter(page => page.meta.type === 'memory' && page.meta.status === 'active'
@@ -1541,7 +1570,7 @@ export class MemoryVault {
     return (await this.prepareContext(query, options)).result;
   }
 
-  private async prepareContext(query: string, options: SearchOptions & ContextBudgetOptions = {}) {
+  private async prepareContext(query: string, options: SearchOptions & ContextBudgetOptions = {}, explain = false) {
     authorize(this.principal, 'read');
     return this.settledRead(async () => {
     const config = await this.config();
@@ -1557,15 +1586,17 @@ export class MemoryVault {
     const docs = new Map([...residents, ...matches.map(item => item.document)].map(page => [page.meta.id, page]));
     const checked = await this.checkedProject([...docs.values()], options);
     const residentMemories = residents.filter(page => !checked?.blocked.has(page.meta.id)).slice(0, config.residentBudget);
-    const recalled = matches.filter(item => !checked?.blocked.has(item.record.id)).slice(0, Math.max(1, options.limit ?? 8));
+    const recalled = matches.filter(item => !checked?.blocked.has(item.record.id)).slice(0, Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
     const blocks: ContextBlock[] = residentMemories.map(memory => ({ id: memory.meta.id, section: 'resident',
       text: JSON.stringify({ key: memory.meta.key, id: memory.meta.id, path: memory.path, revision: memory.meta.revision,
         body: memory.body, conditions: [...memory.meta.conditions, ...factValidityConditions(memory.meta)], uncertainty: [],
         evidence: memory.meta.evidence, ...factValidityFields(memory.meta) }) }));
     for (const { record } of recalled) blocks.push({ id: record.id, section: 'retrieved', text: JSON.stringify(record) });
+    const notice = explain && projectNotice(checked?.report);
+    if (notice) blocks.unshift({ id: '@project', section: 'retrieved', text: notice });
     const packed = packContext(blocks, { ...options, maxCharacters: Math.min(options.maxCharacters ?? 12_000, config.limits.maxContextCharacters) });
     const documents = new Map([...residentMemories, ...recalled.map(item => item.document)].map(document => [document.meta.id, document]));
-    const expected = packed.selected.map(({ id }) => documents.get(id)!);
+    const expected = packed.selected.flatMap(({ id }) => documents.get(id) ?? []);
     const assertCurrentTime = () => {
       if (expected.some(page => (page.meta.expiresAt && Date.parse(page.meta.expiresAt) <= Date.now())
           || (page.meta.type === 'memory' && !factEffectiveAt(page.meta)))) {
@@ -1596,11 +1627,11 @@ export class MemoryVault {
   }
 
   async context(query: string, options: SearchOptions & ContextBudgetOptions = {}): Promise<string> {
-    return (await this.contextDetailed(query, options)).text;
+    return (await this.prepareContext(query, options, true)).result.text;
   }
 
   async answer(question: string, options: SearchOptions & ContextBudgetOptions = {}): Promise<string> {
-    const context = await this.prepareContext(question, options);
+    const context = await this.prepareContext(question, options, true);
     const answer = await this.llm.answer(question, context.result.text, context.validate);
     await context.validate();
     return answer;
@@ -2180,7 +2211,10 @@ export class MemoryVault {
     const memories = existsSync(join(this.root, 'wiki')) ? (await this.readProjectionDirectory<MemoryMeta>('wiki')).filter((document) => document.meta.type === 'memory') : [];
     const candidates = existsSync(join(this.root, 'candidates')) ? await this.readProjectionDirectory<CandidateMeta>('candidates') : [];
     const now = Date.now();
+    const staticEvidence = new Set((await this.readProjectionDirectory<EvidenceMeta>('evidence'))
+      .filter(source => !isEncryptedEnvelope(source.meta) && !source.meta.sourceUri?.startsWith('git+file:')).map(e => e.path));
     const safeMemories = memories.filter((memory) =>
+      !memory.meta.projectReview && memory.meta.evidence?.every(path => staticEvidence.has(path)) &&
       !isEncryptedEnvelope(memory.meta) && !config.policy.requireEncryptionFor.includes(memory.meta.sensitivity));
     const active = safeMemories.filter((memory) => memory.meta.status === 'active' && (!memory.meta.expiresAt || Date.parse(memory.meta.expiresAt) > now) && factEffectiveAt(memory.meta, now));
     const resident = active
@@ -2385,6 +2419,7 @@ export class MemoryVault {
 
   private async settledRead<T>(action: () => Promise<T>, permission: Permission = 'read', diagnostics = false): Promise<T> {
     authorize(this.principal, permission);
+    const identity = stableWikiJson(this.principal);
     // Diagnostic actions perform their own config/tenant checks and can report
     // malformed configuration instead of failing before healthReport runs.
     if (diagnostics) this.assertInitialized();
@@ -2395,7 +2430,9 @@ export class MemoryVault {
       if (!diagnostics && (await pendingTransactionCount(this.root) > 0 || existsSync(join(this.root, '.amem', 'sync-intent.json')))) {
         throw new AgentMemoryError('TRANSACTION_RECOVERY_FAILED', 'Recover pending transactions before reading canonical data');
       }
-      return action();
+      const result = await action();
+      if (identity !== stableWikiJson(this.principal)) throw new AgentMemoryError('AUTHORIZATION_DENIED', 'Read authority changed');
+      return result;
     };
     const existing = this.readSnapshots.getStore();
     if (existing?.active) {

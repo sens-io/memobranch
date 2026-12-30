@@ -294,9 +294,11 @@ async function main(): Promise<void> {
       return;
     case 'context': {
       const query = requiredText(parsed.positionals.join(' '), 'A context query is required');
-      const context = await vault.contextDetailed(query, { ...searchOptions(parsed), ...contextBudget(parsed) });
-      if (parsed.flags.has('json')) print({ context: context.text, ...context });
-      else process.stdout.write(`${context.text}\n`);
+      const options = { ...searchOptions(parsed), ...contextBudget(parsed) };
+      if (parsed.flags.has('json')) {
+        const context = await vault.contextDetailed(query, options);
+        print({ context: context.text, ...context });
+      } else process.stdout.write(`${await vault.context(query, options)}\n`);
       return;
     }
     case 'ask': {

@@ -54,17 +54,18 @@ export function registerAutomaticMemory(ctx: Context, vault: MemoryVault, princi
     let text: string;
     const combined = combineSignals(context.signal ? [context.signal, signalFor(agent.session)] : [signalFor(agent.session)]);
     try {
+      const warning = 'Check changed project references against the current checkout.\n';
       const recalled = await run(combined.signal, () => vault.recall(query, {
-        limit: options.limit, maxCharacters: Math.max(1, options.maxContextCharacters - INTRODUCTION.length),
+        limit: options.limit, maxCharacters: Math.max(1, options.maxContextCharacters - INTRODUCTION.length - warning.length),
         includeSensitive: false, includeSecret: false, semantic: false,
       }));
-      const caution = recalled.project?.checks.some(c => c.status !== 'current') ? 'Check changed project references against the current checkout.\n' : '';
+      const caution = recalled.project?.checks.some(c => c.status !== 'current') ? warning : '';
       text = `${INTRODUCTION}${caution}${recalled.text || 'No matching approved records fit the allowed budget.'}`;
     } catch (error) {
       if (error instanceof AgentMemoryError && error.code === 'OPERATION_CANCELLED') throw error;
       text = 'MemoBranch automatic recall is unavailable for this request. Do not infer any remembered facts.';
     } finally { combined.dispose(); }
-    return attachContext(result, text);
+    return attachContext(result, text.length <= options.maxContextCharacters ? text : '');
   });
 
   if (options.mode !== 'recall-and-capture' || !allowed('write')) return;

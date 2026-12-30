@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
@@ -18,13 +18,16 @@ test('Git project switches versions without changing authority or applying new t
   assert.deepEqual(recall.memories, []);
   assert.equal(recall.project?.checks[0]?.status, 'changed');
   assert.equal((await vault.debugRecall('Atlas')).receipt.decisions[0]?.reason, 'project');
-  assert.equal(await vault.context('Atlas'), '');
+  assert.equal((await vault.contextDetailed('Atlas')).text, '');
+  assert.match(await vault.context('Atlas'), /Project references changed/);
+  assert.equal(await vault.context('Atlas', { maxTokens: 5 }), '');
   assert.match((await new MemoryVault(vault.root, { project: { ...project, mode: 'preview' } }).recall('Atlas')).text, /4100/);
   assert.equal(await vaultHead(), before);
   const candidate = (await propose(4200)).id;
   assert.equal((await vault.recall('Atlas')).text, '');
   await assert.rejects(vault.reviewProject({ action: 'approve', candidate, confirm: true, commit: initial }));
   await vault.reviewProject({ action: 'approve', candidate, commit: other, confirm: true });
+  assert.doesNotMatch(await readFile(join(vault.root,'MEMORY.md'),'utf8'), /4100|4200/);
   assert.match((await vault.recall('Atlas', { limit: 1 })).text, /4200/);
   assert.doesNotMatch(await vault.context('Atlas'), /4100/);
   const snapshot = await vaultHead();
@@ -132,6 +135,7 @@ test('Web checks a bound HEAD and serializes concurrent version decisions', asyn
   });
   const status = await (await call('project-status')).json() as any;
   assert.equal(status.result.commit, initial);
+  assert.deepEqual(status.result.candidates, [candidate]);
   const payload = { action: 'approve', candidate, commit: initial, confirm: true };
   assert.equal((await call('project-review', { ...payload, confirm: false })).status, 400);
   assert.equal((await call('project-review', { ...payload, root: process.cwd() })).status, 400);
@@ -155,4 +159,110 @@ test('source switches while answering invalidate a prepared Wiki result', async 
     return original<T>(op, data);
   };
   await assert.rejects(vault.wikiQuery('Atlas'), { code: 'VALIDATION_FAILED' });
+});
+
+test('switching branches cannot file a previous answer or contaminate a new compilation', async t => {
+  const { vault, capture, git, commit, fact, vaultHead } = await projectFixture(t);
+  const first = String((await capture()).meta.id);
+  await vault.wikiIngest({ evidenceIds: [first], apply: true });
+  const answer = await vault.wikiQuery('Atlas');
+  const before = await vaultHead();
+  await git('switch','-qc','release');
+  await commit('guide.md', fact(4200));
+  await assert.rejects(vault.wikiFile(answer, { title: 'Atlas', apply: true }));
+  await assert.rejects(vault.wikiIngest({ evidenceIds: [first], apply: true }));
+  assert.match((await vault.wikiQuery('Atlas')).uncertainty.join(' '), /changed/);
+  assert.equal(await vaultHead(), before);
+  const current = String((await capture()).meta.id);
+  const { plan } = await vault.wikiIngest({ evidenceIds: [current] });
+  assert.ok(plan);
+  const preview = await vault.wikiPreview(plan);
+  assert.equal(preview.pages[0]?.after.evidence.length, 1);
+  await vault.wikiApply(plan);
+  assert.match((await vault.wikiQuery('Atlas')).answer, /4200/);
+  assert.doesNotMatch((await vault.recall('Atlas')).text, /4100/);
+  await git('switch','-q','main');
+  assert.match((await vault.wikiQuery('Atlas')).answer, /4100/);
+  assert.doesNotMatch((await vault.recall('Atlas')).text, /4200/);
+});
+
+test('historical support withdraws linked answers and cannot be reset by compilation', async t => {
+  const { vault, capture, initial } = await projectFixture(t);
+  const id = String((await capture()).meta.id);
+  await vault.wikiIngest({ evidenceIds: [id], apply: true });
+  const answer = await vault.wikiQuery('Atlas');
+  await vault.wikiFile(answer, { title: 'Atlas question', apply: true });
+  assert.equal((await vault.recall('Atlas')).wikiPages.length, 2);
+  const item = (await vault.recall('Atlas')).wikiPages.find(p => p.key === 'source:' + id)!;
+  const review = { action: 'review', id: item.id, revision: item.revision, commit: initial,
+    sources: [{ id }], historical: true, confirm: true };
+  await vault.reviewProject(review);
+  assert.equal((await vault.recall('Atlas')).text, '');
+  assert.equal((await vault.wikiQuery('Atlas')).citations.length, 0);
+  assert.equal((await new MemoryVault(vault.root).recall('Atlas')).text, '');
+  await assert.rejects(vault.wikiIngest({ evidenceIds: [id], apply: true }));
+  await vault.reviewProject({ ...review, revision: item.revision + 1, historical: false });
+  const { plan } = await vault.wikiIngest({ evidenceIds: [id] });
+  assert.ok(plan);
+  assert.equal((await vault.wikiPreview(plan)).pages.find(p => p.key === item.key)?.after.projectReview?.commit, initial);
+  await vault.wikiApply(plan);
+  assert.match((await vault.recall('Atlas')).text, /4100/);
+});
+
+test('semantic repairs remain bound to the project where they were generated', async t => {
+  const { vault, capture, initial, llm, git, commit, fact } = await projectFixture(t);
+  const id = String((await capture()).meta.id);
+  const { plan } = await vault.wikiIngest({ evidenceIds: [id], apply: true });
+  assert.ok(plan);
+  Object.defineProperty(llm, 'configured', { value: true });
+  llm.wiki = async <T>() => ({ suggestions: [{ kind: 'gap', message: 'Clarify port', pageKeys: [plan.pages[0]!.key],
+    evidenceIds: [id], repairs: [{ ...plan.pages[0], body: 'Atlas local port 4100.' }] }] }) as T;
+  const { plans } = await vault.wikiLint({ semantic: true });
+  assert.equal(plans[0]?.project?.commit, initial);
+  assert.equal((await vault.wikiPreview(plans[0])).pages.length, 1);
+  await assert.rejects(new MemoryVault(vault.root).wikiPreview(plans[0]));
+  await git('switch','-qc','other');
+  await commit('guide.md',fact(4200));
+  await assert.rejects(vault.wikiApply(plans[0]));
+  await git('switch','-q','main');
+  await vault.wikiApply(plans[0]);
+  assert.match((await vault.recall('Atlas')).text, /Atlas local port/);
+});
+
+test('historical versions allow fresh approval but a replacement repository cannot reuse it', async t => {
+  const { vault, initial, capture, propose, source, commit, git, fact } = await projectFixture(t);
+  const { memoryId } = await vault.approve((await propose(4100)).id);
+  const id = (await capture()).meta.id;
+  await vault.reviewProject({ action: 'review', id: memoryId, revision: 1, sources: [{id}], commit: initial,
+    historical: true, confirm: true });
+  const current = await commit('guide.md',fact(4200));
+  await vault.reviewProject({ action: 'approve', candidate: (await propose(4200)).id, commit: current, confirm: true });
+  assert.match((await vault.recall('Atlas')).text, /4200/);
+  await rename(source, source + '-prior');
+  await mkdir(source);
+  await git('init','-q','-b','main');
+  await commit('guide.md',fact(4200));
+  assert.equal((await vault.recall('Atlas')).text, '');
+});
+
+test('configuration result cap is applied to current versions and changing roles invalidate reads', async t => {
+  const { vault, git, commit, propose, fact } = await projectFixture(t);
+  await vault.approve((await propose(4100)).id);
+  await git('switch','-qc','new');
+  const current = await commit('guide.md',fact(4200));
+  await vault.reviewProject({ action: 'approve', candidate: (await propose(4200)).id, commit: current, confirm: true });
+  const config = await vault.config();
+  config.limits.maxResults = 1;
+  await writeFile(join(vault.root,'agent-memory.json'), JSON.stringify(config));
+  for (const name of ['new','main']) {
+    await git('switch','-q',name);
+    const result = await vault.recall('Atlas');
+    assert.equal(result.memories.length, 1);
+    assert.match(result.text, name === 'main' ? /4100/ : /4200/);
+  }
+  let changed = false;
+  await assert.rejects(vault.context('Atlas', { tokenCounter: { name: 'local', estimated: true, count(text) {
+    if (!changed) { changed = true; vault.principal.scopes = ['public']; }
+    return text.length;
+  } } }), { code: 'AUTHORIZATION_DENIED' });
 });

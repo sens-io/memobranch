@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -81,7 +81,11 @@ export async function openProject(input: GitProject) {
     return result;
   };
   const commit = await head();
-  const projectId = sha256(JSON.stringify(['local-git-v1', root, common]));
+  const identity = async () => {
+    const info = await stat(common, { bigint: true });
+    return sha256(JSON.stringify(['local-git-v1', root, common, String(info.dev), String(info.ino), String(info.birthtimeNs)]));
+  };
+  const projectId = await identity();
   const prefix = 'git+' + pathToFileURL(root + sep).href;
   const path = (uri: string) => {
     if (!uri.startsWith(prefix)) return null;
@@ -121,7 +125,7 @@ export async function openProject(input: GitProject) {
   }
   async function validate() {
     throwIfCancelled();
-    if (commit !== await head() || common !== await repository(worktree) ||
+    if (commit !== await head() || projectId !== await identity() || common !== await repository(worktree) ||
         (worktree !== root && common !== await repository(root))) projectError();
   }
   return { projectId, root, worktree, commit, prefix, path, blob, text, validate };
@@ -174,6 +178,16 @@ export async function projectChecks(input: GitProject | undefined, pages: Projec
     project?: ProjectSnapshot) {
   const selected = project ?? (input && await openProject(input));
   const checks: ProjectDecision[] = [];
+  const dependents = new Map<string, ProjectPage[]>();
+  const queue: string[] = [];
+  const key = (page: ProjectPage) => page.meta.type === 'memory' ? 'legacy:' + page.meta.id : page.meta.key;
+  for (const page of pages) if (page.meta.type === 'wiki-page') {
+    for (const parent of new Set([...page.meta.links, ...Object.keys(page.meta.dependencies)])) {
+      const group = dependents.get(parent) ?? [];
+      group.push(page);
+      dependents.set(parent, group);
+    }
+  }
   const blocked = new Set<string>();
   for (const page of pages) {
     throwIfCancelled();
@@ -181,10 +195,30 @@ export async function projectChecks(input: GitProject | undefined, pages: Projec
     const result = await checkReferences(page.meta, evidence, selected);
     if (!result) continue;
     checks.push(result);
-    if (result.status !== 'current' && input?.mode !== 'preview') blocked.add(page.meta.id);
+    if (result.status !== 'current' && (input?.mode !== 'preview' || page.meta.projectReview)) {
+      blocked.add(page.meta.id);
+      queue.push(key(page));
+    }
+  }
+  // A dependent cannot reinstate a withdrawn supporting fact, even in cycles.
+  const decisions = new Map(checks.map(c => [c.id, c]));
+  for (const parent of queue) for (const page of dependents.get(parent) ?? []) {
+    const { id, revision } = page.meta;
+    if (blocked.has(id)) continue;
+    blocked.add(id);
+    queue.push(key(page));
+    const result = decisions.get(id);
+    if (!result) checks.push({ id, revision, status: 'unverified', sources: [] });
+    else if (result.status === 'current') result.status = 'unverified';
   }
   const report: ProjectReport = { commit: selected?.commit ?? null, mode: input?.mode ?? 'enforce', basis: 'committed-only', checks };
   return { blocked, report, project: selected };
+}
+
+export function projectNotice(report?: ProjectReport) {
+  const statuses = [...new Set(report?.checks.filter(c => c.status !== 'current').map(c => c.status))];
+  if (!statuses.length) return '';
+  return 'Project references ' + statuses.join(', ') + '. Verify against the current checkout.';
 }
 
 export const projectAction = z.discriminatedUnion('action', [

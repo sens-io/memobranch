@@ -60,6 +60,7 @@ export const wikiPlanSchema = z.object({
     && plan.pages.some(page => page.key === plan.integration!.key && page.pageType !== 'source')), 'Invalid manual plan envelope');
 
 export const wikiQueryResultSchema = z.object({
+  project: z.object({ projectId: digest, commit: gitCommit }).strict().optional(),
   answer: body, question: z.string().trim().min(1).max(100_000), uncertainty: uniqueArray(clean(4000)), snapshot, configHash: digest, ruleIds: uniqueArray(effectiveRuleId), ruleVersions: record(effectiveRuleId, revision, 100), generation, proof: digest,
   citations: z.array(z.object({
     key, id: clean(100), path: canonicalPath.refine((path) => path.startsWith('wiki/')), revision,

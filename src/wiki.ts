@@ -1,4 +1,4 @@
-import { openProject, projectChecks, projectError, type GitProject, type ProjectSnapshot } from './git-project.js';
+import { openProject, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectSnapshot } from './git-project.js';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { AgentMemoryError } from './errors.js';
@@ -42,7 +42,8 @@ export interface WikiPort {
 
 interface State {
   project?: ProjectSnapshot;
-  forQuery?: boolean;
+  screened?: boolean;
+  notice?: string;
   selection?: { includeSensitive?: boolean; includeSecret?: boolean };
   sourceIds: string[];
   permission: Permission;
@@ -137,8 +138,13 @@ export class WikiEngine {
     const input = checked(z.object({ evidenceIds: z.array(z.string().min(1).max(100)).min(1).max(100).refine((ids) => unique(ids).length === ids.length), apply: z.boolean().optional(), maxPages: maxPagesSchema.optional() }).strict(), options);
     if (input.apply) authorize(this.port.principal, 'review');
     const state = await this.load('write');
+    await this.screenProject(state);
     state.sourceIds = input.evidenceIds;
     const sources = input.evidenceIds.map((id) => required(state.evidence.get(id), 'Wiki source is unavailable'));
+    if (state.project) for (const source of sources) {
+      const uri = source.meta.sourceUri;
+      if (uri?.startsWith('git+file:') && await state.project.text(uri) !== sourceBody(source)) projectError();
+    }
     const receiptId = wikiReceiptId(input.evidenceIds);
     const signature = this.signature(state, input.evidenceIds);
     if (await this.completed(state, receiptId, signature)) return { duplicate: true, plan: null, commit: null };
@@ -181,6 +187,7 @@ export class WikiEngine {
       await checkBranch?.();
       const state = await this.load('review', false, plan.merge?.selection ?? plan.integration?.selection);
       state.sourceIds = plan.sourceIds;
+      await this.screenProject(state, project);
       if (state.config.vaultId !== plan.vaultId) fail('Wiki plan belongs to another vault');
       importedBounds = unique([...plan.sourceIds.flatMap(id => state.evidence.get(id)?.path ?? []),
         ...plan.contextKeys.flatMap(key => state.eligible.get(key)?.meta.evidence ?? [])]).flatMap(path => state.imports.get(path) ?? []);
@@ -235,11 +242,13 @@ export class WikiEngine {
     if (plan.integration) assertWikiIntegrationPlanSize(plan);
     const state = await this.load('read', false, plan.merge?.selection ?? plan.integration?.selection);
     state.sourceIds = plan.sourceIds;
+    await this.screenProject(state, project);
     await this.verify(plan, 'plan');
     this.assertConfig(state, plan.configHash);
     this.assertSnapshot(state, plan.snapshot);
     const prepared = this.prepare(state, plan, 'read');
     const version = (page: Page): WikiReviewVersion => ({
+      ...(page.meta.projectReview && { projectReview: page.meta.projectReview }),
       revision: page.meta.revision, body: page.body, status: page.meta.status,
       scope: page.meta.scope, sensitivity: page.meta.sensitivity,
       evidence: [...page.meta.evidence], conditions: [...page.meta.conditions], uncertainty: [...page.meta.uncertainty],
@@ -268,6 +277,7 @@ export class WikiEngine {
     authorize(this.port.principal, 'read'); authorize(this.port.principal, 'write');
     const selection = { includeSensitive: input.includeSensitive === true, includeSecret: input.includeSecret === true };
     const state = await this.load('write', false, selection);
+    await this.screenProject(state);
     const source = required(state.evidence.get(input.evidenceId), 'Imported Wiki evidence is unavailable');
     const artifact = required(readWikiImportArtifact(source), 'Manual integration requires an imported compiled Wiki artifact');
     const boundary = wikiImportRestrictions(artifact); assertWikiImportTime(boundary);
@@ -309,6 +319,7 @@ export class WikiEngine {
     authorize(this.port.principal, 'read'); authorize(this.port.principal, 'write');
     const selection = { includeSensitive: input.includeSensitive === true, includeSecret: input.includeSecret === true };
     const state = await this.load('write', false, selection);
+    await this.screenProject(state);
     const old = required(base.pages.find(page => page.meta.type === 'wiki-page' && page.meta.key === input.pageKey), 'Historical compiled page is unavailable') as Page;
     const current = required(state.eligible.get(input.pageKey), 'Current compiled page is unavailable');
     if (input.pageKey.startsWith('legacy:') || current.meta.revision !== input.expectedRevision) fail('Target revision changed or is not a compiled Wiki page; read it again');
@@ -354,6 +365,7 @@ export class WikiEngine {
   async correct(options: { key: string; evidenceId: string; expectedRevision: number }): Promise<WikiPlan> {
     authorize(this.port.principal, 'read');
     const state = await this.load('write');
+    await this.screenProject(state);
     const target = required(state.eligible.get(options.key), 'Wiki correction target is unavailable');
     if (options.key.startsWith('legacy:')) fail('Correct legacy memories through the existing candidate review workflow');
     if (target.meta.revision !== options.expectedRevision) fail('Wiki correction target changed; start a new correction');
@@ -376,18 +388,20 @@ export class WikiEngine {
     const state = await this.load('read');
     const normalized = checked(z.string().trim().min(1).max(state.config.limits.maxQueryCharacters), question);
     const input = checked(z.object({ maxPages: maxPagesSchema.optional() }).strict(), options);
-    await this.screenQuery(state);
+    await this.screenProject(state);
+    const binding = state.project ? { project: { projectId: state.project.projectId, commit: state.project.commit } } : {};
+    const notices = state.notice ? [state.notice] : [];
     const keys = await this.navigate(state, { operation: 'query', question: normalized }, input.maxPages ?? 20);
     const generation = { vaultId: state.config.vaultId, model: this.port.llm.model, at: nowIso() };
-    if (!keys.length) return this.sealWithState(state, { question: normalized, answer: 'No authorized supporting Wiki pages were found.', citations: [], uncertainty: ['No supporting Wiki pages were selected.'], snapshot: this.snapshot(state), configHash: sha256(stable(state.config)), ruleIds: Object.keys(ruleVersions(state)), ruleVersions: ruleVersions(state), generation }, 'query');
+    if (!keys.length) return this.sealWithState(state, { ...binding, question: normalized, answer: 'No authorized supporting Wiki pages were found.', citations: [], uncertainty: ['No supporting Wiki pages were selected.', ...notices], snapshot: this.snapshot(state), configHash: sha256(stable(state.config)), ruleIds: Object.keys(ruleVersions(state)), ruleVersions: ruleVersions(state), generation }, 'query');
     const result = checked(answerSchema, await this.request(state, 'query', { ...this.context(state, keys), question: normalized }));
     if (!result.citations.length) fail('A Wiki answer must cite pages that were actually read');
     const citations = result.citations.map((key) => {
       if (!keys.includes(key)) fail('Wiki answer cited a page outside the selected context');
       return citation(required(state.eligible.get(key), 'Wiki citation is unavailable'));
     });
-    const uncertainty = unique([...result.uncertainty, ...citations.flatMap((item) => item.uncertainty)]);
-    const payload = { question: normalized, answer: result.answer, citations, uncertainty, snapshot: this.snapshot(state), configHash: sha256(stable(state.config)), ruleIds: Object.keys(ruleVersions(state)), ruleVersions: ruleVersions(state), generation };
+    const uncertainty = unique([...notices, ...result.uncertainty, ...citations.flatMap((item) => item.uncertainty)]);
+    const payload = { ...binding, question: normalized, answer: result.answer, citations, uncertainty, snapshot: this.snapshot(state), configHash: sha256(stable(state.config)), ruleIds: Object.keys(ruleVersions(state)), ruleVersions: ruleVersions(state), generation };
     // Never return a signed answer that already exceeds the public filing schema.
     checked(wikiQueryResultSchema, { ...payload, proof: '0'.repeat(64) });
     this.assertFilingBudget(state, payload);
@@ -400,7 +414,9 @@ export class WikiEngine {
     const input = checked(z.object({ title: z.string().trim().min(1).max(300).regex(/^[^\r\n]+$/), key: z.string().trim().min(1).max(200).optional(), pageType: z.enum(['query', 'comparison']).default('query'), apply: z.boolean().optional() }).strict(), options);
     if (input.apply) authorize(this.port.principal, 'review');
     const state = await this.load('write');
+    await this.screenProject(state);
     await this.verify(result, 'query');
+    if (result.project?.projectId !== state.project?.projectId || result.project?.commit !== state.project?.commit) projectError();
     if (result.generation.vaultId !== state.config.vaultId) fail('Query result belongs to another vault');
     const targetKey = input.key ?? `query:${sha256(stable(result)).slice(0, 24)}`;
     const query = { key: targetKey, hash: sha256(stable({ result, title: input.title, key: targetKey, pageType: input.pageType })), generation: result.generation };
@@ -450,6 +466,7 @@ export class WikiEngine {
   async lint(options: { semantic?: boolean; maxPages?: number } = {}): Promise<WikiLintResult> {
     const input = checked(z.object({ semantic: z.boolean().optional(), maxPages: maxPagesSchema.optional() }).strict(), options);
     const state = await this.load('maintain', true);
+    await this.screenProject(state);
     const issues = [...state.issues];
     if (!await this.port.catalogMatches()) issues.push(catalogIssue());
     const keys = [...state.eligible.keys()].sort();
@@ -558,7 +575,6 @@ export class WikiEngine {
         state.pages.set(page.meta.key, page);
       }
     }
-    if (this.port.project && permission === 'write') state.project = await openProject(this.port.project);
     state.rules.sort((a, b) => a.meta.id.localeCompare(b.meta.id));
     for (const page of state.pages.values()) {
       const reason = this.ineligible(state, page, new Set());
@@ -659,11 +675,14 @@ export class WikiEngine {
     if (sha256(stable(state.config)) !== expected) fail('Wiki configuration changed; regenerate the plan or answer');
   }
 
-  private async screenQuery(state: State) {
-    state.forQuery = true;
+  private async screenProject(state: State, project?: ProjectSnapshot) {
+    state.screened = true;
+    if (project) state.project = project;
     if (this.port.project && !state.project) state.project = await openProject(this.port.project);
     const evidence = new Map([...state.evidence.values()].map(doc => [doc.path, doc]));
-    const { blocked } = await projectChecks(this.port.project, [...state.eligible.values()], evidence, state.project);
+    // Compilers must not sign stale evidence, even when the reader is trying preview mode.
+    const { blocked, report } = await projectChecks(this.port.project && { ...this.port.project, mode: 'enforce' }, [...state.eligible.values()], evidence, state.project);
+    state.notice = projectNotice(report);
     for (const [key, page] of state.eligible) if (blocked.has(page.meta.id)) state.eligible.delete(key);
   }
 
@@ -682,10 +701,7 @@ export class WikiEngine {
     const current = await this.port.readSnapshot(state.permission, async () => {
       const current = await this.load(state.permission, false, state.selection);
       current.sourceIds = state.sourceIds;
-      if (state.forQuery) {
-        if (state.project) current.project = state.project;
-        await this.screenQuery(current);
-      }
+      if (state.screened) await this.screenProject(current, state.project);
       this.assertConfig(current, sha256(stable(state.config)));
       this.assertSnapshot(current, this.snapshot(state));
       if (stable([...current.eligible.keys()].sort()) !== stable([...state.eligible.keys()].sort())) fail('Wiki support lifecycle changed; regenerate the plan or answer');
@@ -838,6 +854,7 @@ export class WikiEngine {
       const path = wikiPagePath(draft.key);
       const body = renderPage(draft, path, evidencePaths, state, plan.pages);
       const page: Page = { path, body, meta: {
+        ...(old?.meta.projectReview && { projectReview: old.meta.projectReview }),
         id: wikiPageId(draft.key), type: 'wiki-page', key: draft.key, pageType: draft.pageType, title: draft.title, summary: draft.summary,
         ...labels, revision: (old?.meta.revision ?? 0) + 1, createdAt: old?.meta.createdAt ?? timestamp, updatedAt: timestamp,
         status: draft.status === 'conflicted' || plan.merge?.conflicted || imported.some(item => item.conflicted) || context.some((item) => item.meta.status === 'conflicted' && !resolved.has(item.meta.key)) ? 'conflicted' : 'active',
@@ -1017,7 +1034,8 @@ export function renderPublicWikiCatalog(documents: Document[]): string {
     if (visited.has(page.meta.key)) return true;
     visited.add(page.meta.key);
     if (!['active', 'conflicted'].includes(page.meta.status) || (page.meta.expiresAt && Date.parse(page.meta.expiresAt) <= Date.now()) || !page.meta.evidence.length) return false;
-    if (page.meta.evidence.some((path) => safe.get(path)?.meta.type !== 'evidence')) return false;
+    if (page.meta.projectReview || page.meta.evidence.some(path => safe.get(path)?.meta.type !== 'evidence' ||
+        String(safe.get(path)?.meta.sourceUri).startsWith('git+file:'))) return false;
     if (page.meta.evidence.some(path => { const boundary = imported.get(path); return boundary && (safe.get(page.path)?.meta.type === 'memory' || !wikiImportSupportsPage(boundary, page.meta)); })) return false;
     if (page.meta.pageType === 'source' && !page.meta.evidence.some((path) => safe.get(path)?.meta.id === page.meta.key.slice(7))) return false;
     if (Object.keys(page.meta.rules).some((id) => !(id === builtinWikiRuleId && page.meta.rules[id] === 1) && ![...safe.values()].some((document) => document.meta.type === 'wiki-rules' && document.meta.id === id && Number(document.meta.revision) >= page.meta.rules[id]!))) return false;

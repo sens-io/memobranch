@@ -450,9 +450,10 @@ async function openDocument(id,onChanged){
   body.append(el('pre','',doc.body));if(Array.isArray(doc.meta.evidence)){body.append(el('h3','','来源'),sourceList(doc.meta.evidence));}if(doc.meta.conditions?.length)body.append(el('h3','','适用条件'),textList(doc.meta.conditions,''));if(doc.meta.uncertainty?.length)body.append(el('h3','','不确定性'),textList(doc.meta.uncertainty,''));const meta=el('details');meta.append(el('summary','','来源与元数据'),pretty(doc.meta));body.append(meta);
   const actions=el('div','actions');actions.append(button('重新读取当前版本',load));if(doc.meta.type==='memory-candidate'&&doc.meta.status==='pending'&&can('review')){actions.append(actionButton('批准纳入记忆','approve',{id},()=>dialog.close()));actions.append(reasonButton('拒绝候选','reject',id,()=>dialog.close()));}if(doc.meta.type==='memory'&&can('review')&&doc.meta.status!=='revoked')actions.append(reasonButton('撤回记忆','forget',id,()=>dialog.close()));if(doc.meta.type==='wiki-page'&&can('review')&&doc.meta.status!=='revoked')actions.append(reasonButton('撤回页面','revoke',doc.meta.key,()=>dialog.close()));body.append(actions);
   if(doc.meta.type==='memory-candidate'&&doc.meta.status==='pending'&&can('review')&&doc.meta.evidence?.length){
-   const status=await api('project-status',{},controller.signal);
+   const status=await api('project-status',{},controller.signal).catch(()=>null);
    if(!live()||requested!==read)return;
-   if(status.configured)actions.append(actionButton('仅批准当前资料版本 · '+status.commit.slice(0,8),'project-review',{action:'approve',candidate:id,commit:status.commit},()=>dialog.close()));
+   if(!status)body.append(el('p','muted','暂时无法核对项目，请检查绑定后重试。'));
+   if(status?.candidates?.includes(id))actions.append(actionButton('仅批准当前资料版本 · '+status.commit.slice(0,8),'project-review',{action:'approve',candidate:id,commit:status.commit},()=>dialog.close()));
   }
   if(doc.meta.type==='memory'&&can('review')&&doc.meta.status!=='revoked')body.append(validityEditor(doc,live,controller.signal,load,onChanged,setSaving));
   if(doc.meta.type==='wiki-page'&&can('read')&&can('write'))body.append(correctionForm(doc.meta.key,doc.meta.revision));
