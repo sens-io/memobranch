@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import type { WikiQueryResult } from './wiki-types.js';
 import { externalSeries, newestSourceFirst } from './source-timeline.js';
 import { lstat, readdir } from 'node:fs/promises';
@@ -13,7 +12,7 @@ import { WikiJobStore, wikiJobIdSchema } from './wiki-job-store.js';
 import { stableWikiJson } from './wiki-proof.js';
 import { nowIso, sha256 } from './utils.js';
 import type { EvidenceMeta, MarkdownDocument } from './types.js';
-import { wikiPageId, wikiPagePath } from './wiki-schema.js';
+import { wikiPageId } from './wiki-schema.js';
 import type { WikiEngine } from './wiki.js';
 import type { MemoryVault } from './vault.js';
 
@@ -44,6 +43,11 @@ const watchSchema = z
     pageId: id,
     paused: z.boolean(),
     since: z.string().datetime(),
+    // Earlier local previews used a different page for each proposed answer.
+    pending: z
+      .array(z.object({ pageId: id, origin: digest }).strict())
+      .max(12)
+      .optional(),
   })
   .strict();
 type Watch = z.infer<typeof watchSchema>;
@@ -165,7 +169,8 @@ export async function projectImpact(
       if (stat && (!stat.isDirectory() || (await readdir(dir)).some((name) => name.endsWith('.json')))) stale();
       const keys = preferences ? await store.ids() : [];
       let prefs: State = { id: key, binding, createdAt: nowIso(), watches: [], decisions: [] };
-      if (keys.includes(key) && (await vault.encryption.hasKey(key))) {
+      const interrupted = keys.includes(key) && !(await vault.encryption.hasKey(key));
+      if (keys.includes(key) && !interrupted) {
         const loaded = state.safeParse(await store.read(key));
         if (!loaded.success || loaded.data.id !== key || loaded.data.binding !== binding) stale();
         prefs = loaded.data;
@@ -176,17 +181,18 @@ export async function projectImpact(
         if (save) {
           if (!keys.includes(key) && keys.length >= 100)
             throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Too many project inboxes');
+          prefs.decisions = prefs.decisions.filter((d) => !d.until || Date.parse(d.until) > Date.now());
           if (!prefs.watches.length && !prefs.decisions.length) {
             if (keys.includes(key)) await store.remove(key);
             return value;
           }
-          prefs.decisions = prefs.decisions.filter((d) => !d.until || Date.parse(d.until) > Date.now());
           const result = state.safeParse(prefs);
           if (!result.success)
             throw new AgentMemoryError(
               'CONTENT_TOO_LARGE',
               'Remove a subscription or old decision before adding more'
             );
+          if (interrupted) await store.remove(key);
           await store.write(result.data);
         }
         return value;
@@ -278,22 +284,30 @@ export async function projectImpact(
         changes.set(id, group);
       }
 
+      // Only page names are needed to follow a withdrawn intermediate step.
+      // The displayed endpoint must still be in the authorized eligible set.
+      const stored = new Set(
+        prefs.watches.length
+          ? await readdir(join(vault.root, 'wiki', 'pages')).catch((e) => {
+              if (e.code === 'ENOENT') return [];
+              throw e;
+            })
+          : []
+      );
       const selected = (w: Watch) => {
-        let page = byId.get(w.pageId);
-        let parent = w.pageId;
-        for (let remaining = pages.length; remaining >= 0; remaining--) {
-          const key = answerKey(w.id, parent);
-          const next = byId.get(wikiPageId(key));
-          if (!next) {
-            // A revoked or otherwise unreadable successor must not silently
-            // reactivate its predecessor. No protected content is read here.
-            if (existsSync(join(vault.root, wikiPagePath(key)))) return;
-            break;
-          }
-          if (next.meta.type !== 'wiki-page' || next.meta.key !== key || remaining === 0) return;
-          page = next;
-          parent = next.meta.id;
+        const prior = w.pending?.find((p) => stored.has(p.pageId + '.md'));
+        if (prior) {
+          const doc = byId.get(prior.pageId);
+          if (doc && (doc.meta.type !== 'wiki-page' || doc.meta.originHash !== prior.origin)) return;
         }
+        let parent = prior?.pageId ?? w.pageId;
+        for (let remaining = stored.size; remaining >= 0; remaining--) {
+          const target = wikiPageId(answerKey(w.id, parent));
+          if (!stored.has(target + '.md')) break;
+          if (!remaining) return;
+          parent = target;
+        }
+        const page = byId.get(parent);
         if (!page) return;
         const q = questionOf(page);
         if (!q || hash([binding, q.title, q.question, q.pageType]) !== w.id) return;
@@ -318,11 +332,23 @@ export async function projectImpact(
           return { id, identity: change.identity, source: current?.meta.id, eligible };
         });
         const needsNewSource = blocked.has(page.meta.id) && !ids.size;
+        const replaced = (citation: string) => {
+          const source = byId.get(citation);
+          return (
+            source &&
+            source.meta.evidence.some((path) => {
+              const ev = byPath.get(path);
+              if (!ev || !location(ev)) return false;
+              const group = changes.get(family(ev));
+              return group && ids.has(group.id) && group.old.has(ev.meta.id);
+            })
+          );
+        };
         const ready =
           changed &&
           !needsNewSource &&
           !page.meta.projectReview?.historical &&
-          cited.every((c) => c.current !== null && (!blocked.has(c.id) || byPage.has(c.id))) &&
+          cited.every((c) => c.current !== null && (!blocked.has(c.id) || byPage.has(c.id) || replaced(c.id))) &&
           supports.every((item) => item.eligible.length > 0);
         const version = hash([w, ref(page), cited, supports, changed]);
         return {
@@ -385,6 +411,7 @@ export async function projectImpact(
         if (!existing) prefs.watches.push({ id, pageId: a.pageId, since: nowIso(), paused: false });
         else if (!watches.some((w) => w.id === id && w.pageId === a.pageId)) {
           existing.pageId = a.pageId;
+          delete existing.pending;
         }
         return finish({ action: 'watch' as const, id }, true);
       }
@@ -415,6 +442,7 @@ export async function projectImpact(
           view.citations.some(
             (c) =>
               c.current !== c.revision &&
+              !blocked.has(c.id) &&
               !byPage.has(c.id) &&
               !answer!.citations.some((item) => item.id === c.id && item.revision === c.current)
           )

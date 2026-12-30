@@ -543,3 +543,57 @@ test('expired deferrals release saved capacity on the next decision', async (t) 
   const kept = (await store.read(key)) as typeof state;
   assert.equal(kept.decisions.length, 0);
 });
+
+test('withdrawing an intermediate answer retains an independently supported current answer, including legacy subscriptions', async (t) => {
+  const { vault, commit, fact, capture } = await watched(t);
+  const update = async (port: number) => {
+    await commit('guide.md', fact(port));
+    await capture();
+    const group = (await list(vault)).groups[0]!;
+    const plan = await vault.projectImpact({ action: 'prepare', ...handle(group), confirm: true });
+    assert.equal(plan.action, 'prepare');
+    await vault.wikiApply(plan.plan);
+    const sub = (await list(vault)).watches[0]!;
+    const pending = await vault.projectImpact({ action: 'refresh', ...handle(sub), confirm: true });
+    assert.equal(pending.action, 'refresh');
+    await vault.wikiApply(pending.plan);
+    return pending.plan.query!;
+  };
+  const middle = await update(4200);
+  const store = new WikiJobStore(vault.root, vault.encryption, 'project-inbox');
+  const key = (await store.ids())[0]!;
+  const prior = (await store.read(key)) as { id: string; createdAt: string; watches: { pending: unknown }[] };
+  prior.watches[0]!.pending = [{ pageId: wikiPageId(middle.key), origin: middle.hash }];
+  await store.write(prior);
+  assert.equal((await list(vault)).watches[0]?.pageId, wikiPageId(middle.key));
+  const current = await update(4300);
+  await vault.wikiRevoke(middle.key, 'Superseded');
+  assert.match((await vault.get(wikiPageId(current.key))).body, /4300/);
+  const r = await list(vault);
+  assert.equal(r.watches[0]?.pageId, wikiPageId(current.key));
+  await vault.wikiRevoke(current.key, 'Retired');
+  assert.equal((await list(vault)).unavailable.length, 1);
+});
+test('an approved replacement from the same source can repair an answer formerly supported by a historical page', async (t) => {
+  const { vault, initial, ev, commit, fact, capture } = await watched(t);
+  await vault.reviewProject({
+    action: 'review',
+    id: wikiPageId('source:' + ev),
+    revision: 1,
+    sources: [{ id: ev }],
+    commit: initial,
+    historical: true,
+    confirm: true,
+  });
+  await commit('guide.md', fact(4300));
+  const next = await capture();
+  const group = (await list(vault)).groups[0]!;
+  const edit = await vault.projectImpact({ action: 'prepare', ...handle(group), confirm: true });
+  assert.equal(edit.action, 'prepare');
+  await vault.wikiApply(edit.plan);
+  const w = (await list(vault)).watches[0]!;
+  assert.equal(w.ready, true);
+  const answer = await vault.projectImpact({ action: 'refresh', ...handle(w), confirm: true });
+  assert.equal(answer.action, 'refresh');
+  assert.ok(answer.answer.citations.some((c) => c.evidence.includes(next.path)));
+});
