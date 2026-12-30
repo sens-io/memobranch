@@ -30,14 +30,11 @@ MemoBranch keeps long-term memory in a local Markdown Wiki backed by Git. Follow
 
 ## 🚀 Quick Start
 
-With Node.js 20+ and Git installed, run the demo from a checkout containing the 1.1.0 changes.
+With Node.js 20+ and Git installed, start a temporary vault. The first run downloads MemoBranch from npm. No model key is needed.
 
 ```bash
-npm ci
-node dist/cli.js demo
+npx --yes memobranch@1.1.0 demo
 ```
-
-Once 1.1.0 is available on [npm](https://www.npmjs.com/package/memobranch), you can skip the checkout and run `npx --yes memobranch@1.1.0 demo`.
 
 1. Open the local URL and enter the token printed in the same terminal.
 2. In **审核队列** (Review), inspect the Atlas recovery drill and approve it. The approved count goes from one to two.
@@ -61,7 +58,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-Once published, pin the demo release with `npm install -g memobranch@1.1.0`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
+To pin this release, use `npm install -g memobranch@1.1.0`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
 
 #### From Source (Development)
 

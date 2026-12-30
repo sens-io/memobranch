@@ -30,14 +30,11 @@ MemoBranch 把长期记忆保存在本地 Markdown Wiki 中，用 Git 记录变�
 
 ## 🚀 快速开始
 
-准备好 Node.js 20+ 和 Git，在包含 1.1.0 功能的源码目录中启动演示。
+安装 Node.js 20+ 和 Git 后，用一条命令启动临时资料库。首次运行会从 npm 下载演示包，无需模型密钥。
 
 ```bash
-npm ci
-node dist/cli.js demo
+npx --yes memobranch@1.1.0 demo
 ```
-
-[npm](https://www.npmjs.com/package/memobranch) 发布 1.1.0 后，也可直接运行 `npx --yes memobranch@1.1.0 demo`，无需下载源码。
 
 1. 打开终端显示的本机地址，输入同一终端中的令牌。
 2. 在**审核队列**查看 Atlas 恢复演练的来源，批准后回到总览，正式记忆会从 1 条变成 2 条。
@@ -61,7 +58,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-1.1.0 发布后，如需固定版本，可使用 `npm install -g memobranch@1.1.0`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
+如需固定版本，可使用 `npm install -g memobranch@1.1.0`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
 
 #### 从源码安装（开发用途）
 
