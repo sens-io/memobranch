@@ -95,12 +95,24 @@ async function main(): Promise<void> {
       return;
     }
     case 'bundle': {
-      const [action,...keys] = parsed.positionals;
-      const directory = requiredFlag(parsed,'directory');
-      const approval = parsed.flags.has('approval') ? requiredFlag(parsed,'approval') : undefined;
-      if (action==='export' && keys.length) print(await vault.wikiBundleDirectory({action,keys,directory,approval}));
-      else if (action==='return' && !keys.length) print(await vault.wikiBundleDirectory({action,directory,approval}));
-      else throw new Error('Choose bundle export <Wiki key...> or bundle return with --directory');
+      const [action, ...keys] = parsed.positionals;
+      const directory = requiredFlag(parsed, 'directory');
+      const approval = parsed.flags.has('approval') ? requiredFlag(parsed, 'approval') : undefined;
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      // npx may forward the same interrupt while the publisher is cleaning up.
+      process.on('SIGINT', stop);
+      process.on('SIGTERM', stop);
+      try {
+        await withOperation(controller.signal, async () => {
+          if (action === 'export' && keys.length) print(await vault.wikiBundleDirectory({ action, keys, directory, approval }));
+          else if (action === 'return' && !keys.length) print(await vault.wikiBundleDirectory({ action, directory, approval }));
+          else throw new Error('Choose bundle export <Wiki key...> or bundle return with --directory');
+        });
+      } finally {
+        process.off('SIGINT', stop);
+        process.off('SIGTERM', stop);
+      }
       return;
     }
     case 'obsidian':

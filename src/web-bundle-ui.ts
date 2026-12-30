@@ -67,7 +67,7 @@ function bundlePanel(catalog){
  controls.append(left);
  if(can('write')){
   input.addEventListener('change',clear);
-  right.append(el('h3','','带回编辑内容'),el('p','','先解压，再选中 index.md 和全部页面。只改正文，保留页头和底部的关联说明。请勿添加超出原分级的资料。'),input,back);controls.append(right);
+  right.append(el('h3','','带回编辑内容'),el('p','','先解压，再选中 index.md 和全部页面。只改正文，保留页头和底部的关联说明。开头有代码时，请用完整的围栏代码块。请勿添加超出原分级的资料。'),input,back);controls.append(right);
  }
  box.append(controls,status,out);enable();
  async function load(){

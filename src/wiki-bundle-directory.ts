@@ -71,6 +71,7 @@ async function publish(root: string, files: Record<string, string>, validate: Va
       try {
         const { dev, ino } = await handle.stat();
         created.push({ file, dev, ino });
+        throwIfCancelled();
         await handle.writeFile(files[name]!, 'utf8');
         await handle.sync();
       } finally {

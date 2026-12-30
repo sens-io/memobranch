@@ -27,10 +27,10 @@ If a base page, its support, vault policy or the selected project's commit chang
 
 The exporter follows [Open Knowledge Format 0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) for the root index, Markdown concepts, provenance and relative links. MemoBranch accepts edits to its own exports in the originating vault. It does not import arbitrary OKF folders. MemoBranch extension fields preserve a proof, keys, revisions, conditions, uncertainty and classification. Sources carry identifiers and checksums. The exporter does not append raw evidence files or their storage locations. The page body itself may contain identifying text.
 
-Generated navigation includes only selected pages. A local link inside the body must already refer to a selected, linked page. Include its target or review a correction separately. Keep each changed body nonempty and within 100,000 characters. Use UTF-8 and at most 2,000,000 bytes for the Markdown files together. CRLF line endings are normalized. Vault evidence and transport limits can further restrict a return.
+Generated navigation includes only selected pages. A local link inside the body must already refer to a selected, linked page. Include its target or review a correction separately. Use a fenced code block for indented code at the start. Close fences and comments. Return preview checks the 100,000 character page limit including generated citations and navigation before saving any evidence. If planning later fails after capture, retain the evidence ID in the error response. Retrying identical edits against the same base reuses their saved evidence. Use UTF-8 and at most 2,000,000 bytes for the Markdown files together. CRLF line endings are normalized. Vault evidence and transport limits can further restrict a return.
 
 ## 中文操作说明
 
 在 Web 的 LLM Wiki 中选择 1 至 25 个已批准且仍然有效的公开或内部页面。预览全文和省略的关联页，确认后下载 ZIP。**预览和下载文件都有明文，撤回原文不会删除副本。**
 
-解压后只改正文，保留目录、文件名、页头、页尾和最后的换行。回到原资料库，选中包含 `index.md` 的全部 Markdown 文件，点击「比较回传内容」。核对原文与改文后，选择「保存证据并生成提案」。这时证据已保存，正式页面还没改。继续查看受影响的页面、来源和适用条件，确认后单独批准。若原文、依赖或绑定的项目提交已变，请重新导出并人工合并修改。
+解压后只改正文，首行代码请使用围栏代码块，确认已闭合，保留目录、文件名、页头、页尾和最后的换行。回到原资料库，选中包含 `index.md` 的全部 Markdown 文件，点击「比较回传内容」。核对原文与改文后，选择「保存证据并生成提案」。这时证据已保存，正式页面还没改。继续查看受影响的页面、来源和适用条件，确认后单独批准。若原文、依赖或绑定的项目提交已变，请重新导出并人工合并修改。

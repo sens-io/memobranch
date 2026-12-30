@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
 import { MemoryVault, localAdminPrincipal } from '../src/index.js';
+import { WikiEngine } from '../src/wiki.js';
 import { wikiPageId } from '../src/wiki-schema.js';
 import { wikiLocalLinks } from '../src/wiki-links.js';
-import { masterKey, projectFixture } from './project-fixture.js';
+import { exec, masterKey, projectFixture } from './project-fixture.js';
 
 const invalid = { code: 'VALIDATION_FAILED' };
 const main = 'entity:atlas',
@@ -15,7 +16,7 @@ const main = 'entity:atlas',
   keys = [main, guide],
   first = wikiPageId(main) + '.md',
   second = wikiPageId(guide) + '.md';
-async function linked(t: TestContext, inline = true) {
+async function linked(t: TestContext, inline = true, extraTitle = '', linkPrefix = '') {
   const f = await projectFixture(t),
     v = f.vault;
   const id = String((await f.capture()).meta.id),
@@ -46,11 +47,11 @@ async function linked(t: TestContext, inline = true) {
         {
           ...base,
           key: main,
-          title: 'Atlas [A] (2026)',
+          title: 'Atlas [A] (2026)' + extraTitle,
           pageType: 'entity',
           summary: 'Local port',
           links: [guide, source],
-          body: 'The Atlas port is 4100.' + (inline ? ' [Guide](' + second + '#server)' : ''),
+          body: 'The Atlas port is 4100.' + (inline ? ' [Guide](' + linkPrefix + second + '#server)' : ''),
         },
         {
           ...base,
@@ -309,7 +310,7 @@ test('Web round-trip takes Markdown strings only and never grants an arbitrary p
     });
     const value = (await res.json()) as any;
     assert.equal(res.status, status, JSON.stringify(value));
-    return value.result;
+    return status === 200 ? value.result : value.error;
   };
   await request({ action: 'export', keys, directory: root }, 400);
   const preview = await request({ action: 'export', keys });
@@ -320,7 +321,29 @@ test('Web round-trip takes Markdown strings only and never grants an arbitrary p
   const returned = await request({ action: 'return', files: changes });
   assert.equal(returned.edits.length, 2);
   assert.equal(await vaultHead(), head);
+  const badFormat = await request(
+    { action: 'return', files: { ...changes, [first]: changes[first]!.replace('The Atlas', '    The Atlas') } },
+    400
+  );
+  assert.equal(badFormat.bundleFormatting, 'indent');
+  const original = WikiEngine.prototype.proposeBundle;
+  let calls = 0;
+  const broken = t.mock.method(
+    WikiEngine.prototype,
+    'proposeBundle',
+    async function (this: WikiEngine, ...args: Parameters<typeof original>) {
+      if (++calls === 2) throw new Error('synthetic failure after capture, private diagnostic');
+      return original.apply(this, args);
+    }
+  );
+  const failed = await request({ action: 'return', files: changes, approval: returned.approval }, 400);
+  broken.mock.restore();
+  assert.doesNotMatch(JSON.stringify(failed), /private diagnostic/);
+  assert.equal((await v.get(failed.completedBundle.evidenceId)).meta.type, 'evidence');
+  assert.equal(failed.completedBundle.commit, await vaultHead());
   const saved = await request({ action: 'return', files: changes, approval: returned.approval });
+  assert.equal(saved.evidenceId, failed.completedBundle.evidenceId);
+  assert.equal(await vaultHead(), failed.completedBundle.commit);
   assert.equal(saved.plan.kind, 'exchange');
   assert.equal(saved.status, 'proposed');
   assert.doesNotMatch((await v.get(wikiPageId(main))).body, /for development/);
@@ -604,4 +627,120 @@ test('returning a mixed selection uses the edited scope and restores a restricte
   assert.equal(page.after.scope, 'user');
   await v.wikiApply(fixed.plan);
   assert.equal((await v.get(wikiPageId(target))).meta.scope, 'user');
+});
+
+test('Unicode line separators in titles and same-directory links survive a round trip without changing code examples', async (t) => {
+  const { v, changes, result } = await linked(t, true, '\u2028test\u2029end', '../pages/');
+  assert.ok(result.files[first]!.includes('[Guide](' + second + '#server)'));
+  const edited = await returnPlan(v, changes);
+  await v.wikiApply(edited.plan);
+  const page = await v.get(wikiPageId(main));
+  assert.match(String(page.meta.title), /\u2028test\u2029end/);
+  assert.ok(page.body.includes('[Guide](' + second + '#server)'));
+});
+
+test('meaningful indentation, hidden footers and over-budget canonical bodies fail before capture', async (t) => {
+  const { v, head, changes, result, vaultHead } = await linked(t, false);
+  const base = result.files[first]!;
+  const supplied = (body: string) => ({
+    action: 'return',
+    files: { ...result.files, [first]: base.replace('The Atlas port is 4100.', body) },
+  });
+  await assert.rejects(v.wikiBundle(supplied('    The Atlas port is 4100.')), /indent/i);
+  await assert.rejects(v.wikiBundle(supplied('    Updated first line')), /indent/i);
+  await assert.rejects(v.wikiBundle(supplied('~~~js\nconst n=5')), /close|code|navigation/i);
+  await assert.rejects(v.wikiBundle(supplied('x'.repeat(100000))), { code: 'CONTENT_TOO_LARGE' });
+  assert.equal((await v.wikiBundle(supplied('~~~js\nconst n=5\n~~~'))).status, 'preview');
+  const good = await v.wikiBundle({ action: 'return', files: changes });
+  if (good.status !== 'preview') throw Error();
+  await assert.rejects(
+    v.wikiBundle({
+      action: 'return',
+      files: { ...changes, [first]: changes[first]!.replace('The Atlas', '    The Atlas') },
+      approval: good.approval,
+    }),
+    invalid
+  );
+  assert.equal(await vaultHead(), head);
+});
+
+test(
+  'CLI cancellation removes owned partial files even when another interrupt arrives during cleanup',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { cli, root, env, v, head, vaultHead } = await linked(t);
+    const output = join(root, 'interrupted export');
+    const args = ['bundle', 'export', ...keys, '--directory', output];
+    const { approval } = await cli(...args);
+    const runner = `
+    import fs from 'node:fs/promises';
+    import {syncBuiltinESMExports} from 'node:module';
+    import {dirname} from 'node:path';
+    const open=fs.open,unlink=fs.unlink;
+    const target=${JSON.stringify(output)};
+    fs.open=async (file,...rest)=>{
+      const handle=await open(file,...rest);
+      if(dirname(file)===target){
+        process.kill(process.pid,'SIGINT');
+        await new Promise(r=>setTimeout(r,40));
+      }
+      return handle;
+    };
+    fs.unlink=async path=>{
+      if(dirname(path)===target){
+        process.kill(process.pid,'SIGINT');
+        await new Promise(r=>setTimeout(r,40));
+      }
+      return unlink(path);
+    };
+    syncBuiltinESMExports();
+    process.argv=[process.execPath,'cli.js',...${JSON.stringify([...args, '--approval', approval, '--root', v.root, '--json'])}];
+    await import('./dist/cli.js');
+  `;
+    await assert.rejects(
+      exec(process.execPath, ['--input-type=module', '-e', runner], { env }),
+      (error: { code?: number; signal?: string; stderr?: string }) =>
+        error.code === 130 && !error.signal && Boolean(error.stderr?.includes('OPERATION_CANCELLED'))
+    );
+    await assert.rejects(lstat(output), { code: 'ENOENT' });
+    assert.equal(await vaultHead(), head);
+    assert.equal((await cli(...args, '--approval', approval)).status, 'exported');
+  }
+);
+
+test('a valid cycle keeps indirect long pages out of a correction prompt and in the review', async (t) => {
+  const { vault: v, llm, capture } = await projectFixture(t);
+  const id = String((await capture()).meta.id),
+    a = 'source:' + id,
+    b = 'concept:small',
+    c = 'entity:long';
+  const draft = (key: string, body: string, links: string[], ids = [id]) => ({
+    title: 'Short title',
+    summary: 'Short summary',
+    key,
+    body,
+    links,
+    status: 'active',
+    conditions: [],
+    uncertainty: [],
+    evidenceIds: ids,
+    pageType: key.startsWith('source:') ? 'source' : key.split(':')[0],
+  });
+  llm.wiki = async <T>() =>
+    ({ pages: [draft(a, 'Original', [b]), draft(b, 'Small', [c]), draft(c, 'x'.repeat(51000), [a])] }) as T;
+  await v.wikiIngest({ evidenceIds: [id], apply: true });
+  llm.wiki = async <T>(op: string, input: object) => {
+    assert.equal(op, 'compile');
+    const { sources, pages } = input as { sources: { id: string }[]; pages: { key: string }[] };
+    const h = sources[0]!.id;
+    assert.deepEqual(
+      pages.map((p) => p.key),
+      [a, b]
+    );
+    return { pages: [draft(a, 'Reviewed', [b], [id, h]), draft('source:' + h, 'Correction source', [], [h])] } as T;
+  };
+  const { plan } = await v.wikiCorrect(a, 'Only revise the source summary.');
+  assert.ok((await v.wikiPreview(plan)).affectedPageKeys.includes(c));
+  await v.wikiApply(plan);
+  assert.match((await v.get(wikiPageId(a))).body, /Reviewed/);
 });

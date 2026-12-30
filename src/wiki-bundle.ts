@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import { z } from 'zod';
-import { AgentMemoryError } from './errors.js';
+import { Parser, XmlRenderer } from 'commonmark';
+import { AgentMemoryError, toAgentMemoryError } from './errors.js';
 import { authorize } from './policy.js';
 import { reviewDiff } from './review-diff.js';
 import { sha256 } from './utils.js';
@@ -73,6 +74,9 @@ const notice =
 function invalid(message: string): never {
   throw new AgentMemoryError('VALIDATION_FAILED', message);
 }
+function formatting(kind: 'indent' | 'navigation' | 'link', message: string): never {
+  throw new AgentMemoryError('VALIDATION_FAILED', message, { bundleFormatting: kind });
+}
 function stale(): never {
   return invalid(
     'The bundle, its original pages or the selected checkout changed. Export a fresh copy and reconcile your edits.'
@@ -83,7 +87,7 @@ function bounded(files: Record<string, string>) {
     throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Wiki bundle exceeds 2 MB. Select fewer pages.');
 }
 function markdown(s: string) {
-  return s.replace(/[\\`*_[\]<>()#~!|&]/g, '\\$&');
+  return s.replace(/[\u0085\u2028\u2029]/gu, ' ').replace(/[\\`*_[\]<>()#~!|&]/g, '\\$&');
 }
 function header(mapping: Record<string, unknown>) {
   // YAML 1.2 core accepts JSON flow values. Quote ambiguous scalars explicitly.
@@ -127,13 +131,50 @@ type Page = Selection['pages'][number];
 function bodyOf(page: Page) {
   return normalize(page.body.split(generatedLinksMarker)[0]!).trim();
 }
+// Convert the source vault's sibling-page paths to the flat directory. Do
+// not change an example, label or code span that happens to resemble a link.
+function portableBody(page: Page) {
+  const original = bodyOf(page);
+  if (!original.includes('../pages/')) return original;
+  const document = new Parser().parse(original);
+  const walker = document.walker();
+  let step,
+    changed = false;
+  while ((step = walker.next())) {
+    const node = step.node;
+    if (!step.entering || !['link', 'image'].includes(node.type) || !node.destination) continue;
+    const match = /^(?:\.\/)*\.\.\/pages\/(wp-[a-f0-9]{24}\.md)(?=[?#]|$)/.exec(node.destination);
+    if (!match) continue;
+    node.destination = match[1]! + node.destination.slice(match[0].length);
+    changed = true;
+  }
+  if (!changed) return original;
+  const portable = original.replace(
+    /(\]\(\s*<?|^\s{0,3}\[[^\n]+\]:[ \t]*<?)(?:\.\/)*\.\.\/pages\/(wp-[a-f0-9]{24}\.md)(?=[?#>\s)]|$)/gm,
+    '$1$2'
+  );
+  if (new XmlRenderer().render(document) !== new XmlRenderer().render(new Parser().parse(portable)))
+    formatting(
+      'link',
+      'Cannot safely shorten all page paths. Use sibling filenames for local links in a separate review.'
+    );
+  return portable;
+}
 function checkLinks(body: string, page: Page, selection: Selection) {
+  // Parse the final navigation sentinel too. An unclosed fenced block or
+  // comment can swallow subsequent links even when the body alone parses.
+  const links = wikiLocalLinks(body + '\n\n[Return to index](index.md)');
+  if (links.pop() !== 'index.md')
+    formatting('navigation', 'Close Markdown code blocks and comments before the navigation links');
   const allowed = new Set(
     selection.pages.filter((p) => page.meta.links.includes(p.meta.key)).map((p) => posix.basename(p.path))
   );
-  for (const name of wikiLocalLinks(body)) {
+  for (const name of links) {
+    if (name.includes('/') && !/^(?:\.\/)+[^/]+$/.test(name))
+      formatting('link', 'Use the sibling page filename for local links. Review other path styles separately.');
     if (!allowed.has(name.replace(/^(?:\.\/)+/, '')))
-      invalid(
+      formatting(
+        'link',
         'A local body link is outside the selected Wiki pages. Select every linked page or remove the local link in a separate review.'
       );
   }
@@ -149,7 +190,7 @@ function render(selection: Selection, proof: string) {
   for (const page of selection.pages) {
     const { meta: m } = page,
       file = posix.basename(page.path),
-      before = bodyOf(page);
+      before = portableBody(page);
     if (before.includes('<!-- MemoBranch: retained context -->') || /[\0\uD800-\uDFFF]/u.test(before))
       invalid('A page contains reserved exchange text or invalid characters');
     checkLinks(before, page, selection);
@@ -219,7 +260,13 @@ function readEdits(selected: Selection, base: ReturnType<typeof render>, files: 
       { prefix, suffix, before } = base.parts.get(name)!;
     const value = normalize(files[name] ?? '');
     if (!value.startsWith(prefix) || !value.endsWith(suffix)) stale();
-    const body = value.slice(prefix.length, -suffix.length).trim();
+    const raw = value.slice(prefix.length, -suffix.length);
+    if (raw.trimStart() !== raw && raw.trimStart() !== '')
+      formatting(
+        'indent',
+        'Leading indentation cannot be preserved. Use a fenced code block at the start of the page.'
+      );
+    const body = raw.trim();
     if (body === before) continue;
     if (
       !body ||
@@ -278,7 +325,12 @@ export async function wikiBundle(
       '\\u005d('
     );
     if (request.action === 'return' && content.length > current.limit)
-      invalid('Returned edits exceed the configured evidence limit');
+      throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Returned edits exceed the configured evidence limit');
+    const sourceUri = 'urn:memobranch:wiki-return:' + proof;
+    if (request.action === 'return') {
+      guard();
+      await engine.preflightBundle(selection, current.digest, changes, { ...labels, content, sourceUri });
+    }
     const approval = await signer.sign({
       kind: 'wiki-bundle-review',
       action: request.action,
@@ -291,9 +343,9 @@ export async function wikiBundle(
     if (request.approval && request.approval !== approval) stale();
     await check();
     if (request.action === 'export' && request.approval && publish) await publish(base.files, check);
-    return { current, labels, base, check, guard, edits, content, changes, approval, proof };
+    return { current, labels, base, check, guard, edits, content, changes, approval, sourceUri };
   }, 'read');
-  const { current, base, guard, check, edits, content, changes, approval, proof } = prepared;
+  const { current, base, guard, check, edits, content, changes, approval, sourceUri } = prepared;
   const summary = { pages: base.pages, notice };
   if (!request.approval) {
     await check();
@@ -313,7 +365,7 @@ export async function wikiBundle(
   // Capture cannot be nested under a read lock. Validate again while the writer
   // owns the vault and once more when constructing the signed proposal.
   const saved = await capture(
-    { content, sourceUri: 'urn:memobranch:wiki-return:' + proof, ...prepared.labels, extract: false },
+    { content, sourceUri, ...prepared.labels, extract: false },
     {
       reuseExistingWithoutCommit: true,
       validate: guard,
@@ -323,10 +375,21 @@ export async function wikiBundle(
       },
     }
   );
-  const plan = await vault.withReadSnapshot(
-    () => engine.proposeBundle(selection, current.digest, changes, saved.evidenceId),
-    'write'
-  );
-  await check();
-  return { ...summary, status: 'proposed', plan, evidenceId: saved.evidenceId, commit: saved.commit };
+  const completedBundle = { evidenceId: saved.evidenceId, commit: saved.commit };
+  try {
+    const plan = await vault.withReadSnapshot(
+      () => engine.proposeBundle(selection, current.digest, changes, saved.evidenceId),
+      'write'
+    );
+    await check();
+    return { ...summary, status: 'proposed', plan, ...completedBundle };
+  } catch (error) {
+    const failure = toAgentMemoryError(error);
+    throw new AgentMemoryError(
+      failure.code,
+      'Return evidence saved. Review the current pages and retry the proposal.',
+      { ...failure.safeDetails, completedBundle },
+      failure.exitCode
+    );
+  }
 }

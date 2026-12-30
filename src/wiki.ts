@@ -3,7 +3,7 @@ import { openProject, projectChecks, projectError, projectNotice, sourceBody, ty
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { AgentMemoryError } from './errors.js';
-import { modelDocument } from './evidence.js';
+import { evidenceDigest, modelDocument } from './evidence.js';
 import { factEffectiveAt, factValidityConditions } from './effective-time.js';
 import type { LlmClient } from './llm.js';
 import { wikiLocalLinks } from './wiki-links.js';
@@ -486,6 +486,31 @@ export class WikiEngine {
       limit:state.config.limits.maxContentCharacters};
   }
 
+  /** Apply the same page, dependent and provenance limits before a human
+   * confirms a capture. Use a private read adapter with an inert proof and
+   * an evidence path of the same length as captureGuarded's real path. */
+  async preflightBundle(keys: string[], digest: string, edits: { key: string; body: string }[],
+    input: { scope: Scope; sensitivity: Sensitivity; sourceUri: string; content: string }): Promise<void> {
+    const { scope, sensitivity, sourceUri, content } = input;
+    const sha = evidenceDigest(scope, sensitivity, sourceUri, content);
+    const id = `ev-${sha.slice(0, 12)}`;
+    const createdAt = nowIso();
+    const day = createdAt.slice(0, 10).replaceAll('-', '/');
+    const virtual: Evidence = {
+      path: `evidence/${day}/${createdAt.replaceAll(':', '').replaceAll('.', '')}-${id}.md`,
+      meta: { id, type: 'evidence', createdAt, actor: this.port.principal.id, sourceUri,
+        scope, sensitivity, sha256: sha, digestVersion: 2, immutable: true },
+      body: `# Evidence ${id}\n\n${content}`,
+    };
+    const preview = new WikiEngine({ ...this.port, sign: async () => '0'.repeat(64),
+      read: async (directory, permission, selection) => {
+        const current = await this.port.read(directory, permission, selection);
+        return directory === 'evidence' && !current.some(doc => doc.meta.id === id)
+          ? [...current, asDocument(virtual)] : current;
+      } });
+    await preview.proposeBundle(keys, digest, edits, id);
+  }
+
   /** A returned note is an exact human edit. It must not invoke an LLM,
    * approve itself, ingest unrelated pages or bypass the signed review. */
   async proposeBundle(keys:string[],digest:string,edits:{key:string;body:string}[], evidenceId:string) {
@@ -520,7 +545,7 @@ export class WikiEngine {
     if (target.meta.revision !== options.expectedRevision) fail('Wiki correction target changed; start a new correction');
     state.sourceIds = [options.evidenceId];
     const source = required(state.evidence.get(options.evidenceId), 'Wiki correction evidence is unavailable');
-    const selected = unique([options.key, ...target.meta.links, ...Object.keys(target.meta.dependencies), ...(state.correctionKeys ?? [])]);
+    const selected = unique([options.key, ...target.meta.links, ...Object.keys(target.meta.dependencies)]);
     const response = checked(draftsSchema, await this.request(state, 'compile', {
       ...this.context(state, selected, [source]),
       correction: { key: options.key, expectedRevision: options.expectedRevision, instruction: source.body,
@@ -1141,6 +1166,8 @@ export class WikiEngine {
         page.meta.projectReview = { ...review, commit: state.project.commit, sources };
       }
       authorize(this.port.principal, permission, { ...page.meta, tenantId: state.config.tenantId });
+      if (plan.kind === 'exchange' && page.body.length > Math.min(100_000, state.config.limits.maxContentCharacters))
+        throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Shorten the edited page to leave room for evidence and navigation links');
       assertWikiDocument(asDocument(page));
       if (page.body.length > state.config.limits.maxContentCharacters) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Compiled Wiki page exceeds the content limit');
     }

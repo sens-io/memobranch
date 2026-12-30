@@ -327,6 +327,7 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
         message: normalized.code === 'VALIDATION_FAILED' ? 'Invalid input or stale state; reload and check the form' : normalized.code,
         ...(normalized.code === 'OPERATION_CANCELLED' && normalized.safeDetails?.committed ? { committed: normalized.safeDetails.committed } : {}),
         ...(name === 'experience-validate' ? safeCompletedValidation(normalized.safeDetails?.completedValidation) : {}),
+        ...(name === 'bundle' ? safeBundleFeedback(normalized.safeDetails) : {}),
         ...(name === 'wiki-observe' ? safeCompletedAvailability(normalized.safeDetails?.completedAvailability) : {}),
         ...(name === 'shared-import-apply' ? safeCompletedImport(normalized.safeDetails?.completedImport) : {}),
       } });
@@ -366,6 +367,12 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
 function safeCompletedValidation(value: unknown): { completedValidation?: { evidenceId: string; commit: string | null } } {
   const parsed = z.object({ evidenceId: z.string().regex(/^ev-[a-f0-9]{12}$/), commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable() }).strict().safeParse(value);
   return parsed.success ? { completedValidation: parsed.data } : {};
+}
+
+function safeBundleFeedback(details?: Record<string, unknown>) {
+  const receipt = safeCompletedValidation(details?.completedBundle).completedValidation;
+  const format = z.enum(['indent', 'navigation', 'link']).safeParse(details?.bundleFormatting);
+  return { ...(receipt && { completedBundle: receipt }), ...(format.success && { bundleFormatting: format.data }) };
 }
 
 function safeCompletedAvailability(value: unknown): { completedAvailability?: { evidenceId: string; commit: string | null } } {
