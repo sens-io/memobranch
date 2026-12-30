@@ -15,4 +15,4 @@
 
 ## 6. Reuse experience and exchange knowledge
 - [x] Link reviews and test evidence to learned procedures, detect drift and exchange reviewed interlinked notes.
-- [ ] Record runtime, package, integration and independent review results.
+- [x] Record runtime, package, integration and independent review results.
