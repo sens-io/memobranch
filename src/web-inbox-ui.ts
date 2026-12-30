@@ -16,10 +16,10 @@ async function inbox(){
  if(writable&&!data.preferences)overview.append(empty('设置 AMEM_MASTER_KEY 后即可在本机保存订阅和处理记录。'));
  const run=(title,item,action,target,extra={})=>button(title,async e=>{
   if(epoch!==generation)return;
-  const button=e.currentTarget,query=['prepare','refresh'].includes(action);
+  const control=e.currentTarget,query=['prepare','refresh'].includes(action);
   if(query&&!confirm('调用已配置的 Wiki 模型生成待审草稿？这一步不会批准变更。'))return;
   if(action==='remove'&&!confirm('取消订阅？已批准的页面会保留。'))return;
-  button.disabled=true;const loading=el('p','loading','正在核对资料…');target.append(loading);
+  control.disabled=true;const loading=el('p','loading','正在核对资料…');target.append(loading);
   try{
    const value=await api('inbox',{action,id:item.id,version:item.version,...(action==='diff'?{}:{confirm:true}),...extra});
    if(epoch!==generation)return;
@@ -35,7 +35,7 @@ async function inbox(){
    else if(value.duplicate)target.append(empty('这份资料已经生成并批准过 Wiki 页，可查看已有页面或重新核对常用问题。'));
    else await refresh();
   }catch(e){if(epoch===generation)target.append(el('p','error',e.message),button('重读列表',refresh));}
-  finally{loading.remove();button.disabled=false;}
+  finally{loading.remove();control.disabled=false;}
  },['prepare','refresh'].includes(action)?'primary':'');
  const list=el('div','project-list'),later=el('details');
  later.append(el('summary','','已延期或驳回 · '+(data.groups.length-open.length)));

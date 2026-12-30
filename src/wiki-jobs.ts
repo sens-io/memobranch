@@ -71,6 +71,29 @@ export class WikiJobs {
     for (const scope of ceiling.scopes) authorize(this.port.principal, 'read', { scope, sensitivity: ceiling.maxSensitivity });
   }
 
+  // Call under the same writer lock as enqueue and retry. A stale ready
+  // proposal does not prevent the operator from requesting new work.
+  private async activeMaintenance(maintenance: Job['maintenance'], ids: string[], ceiling: WikiJobCeiling) {
+    if (!maintenance) return;
+    const sources = [...ids].sort().join();
+    for (const job of await this.list()) {
+      if (!['queued', 'running', 'ready'].includes(job.status)) continue;
+      const item = await this.owned(job.id);
+      if (item.maintenance?.projectId !== maintenance.projectId || item.maintenance.commit !== maintenance.commit ||
+          item.evidenceIds.join() !== sources || item.ceiling.maxSensitivity !== ceiling.maxSensitivity ||
+          [...item.ceiling.scopes].sort().join() !== [...ceiling.scopes].sort().join()) continue;
+      if (item.status === 'ready') {
+        if (!item.plan) continue;
+        try { await this.port.preview(item.plan, item.ceiling); }
+        catch (error) {
+          if (error instanceof AgentMemoryError && error.code === 'VALIDATION_FAILED') continue;
+          throw error;
+        }
+      }
+      return job;
+    }
+  }
+
   async enqueue(input: WikiJobInput, maintenance?: Job['maintenance']): Promise<WikiJobStatus> {
     await this.authorize(true);
     const validation = z.object({ evidenceIds, maxPages: z.number().int().min(1).max(40).optional() }).strict().safeParse(input);
@@ -80,26 +103,8 @@ export class WikiJobs {
       const config = await this.authorize(true);
       const maxSensitivity = maintenance && this.port.principal.maxSensitivity !== 'public' ? 'internal' : this.port.principal.maxSensitivity;
       const ceiling = ceilingSchema.parse({ scopes: [...new Set(this.port.principal.scopes)], maxSensitivity });
-      if (maintenance) {
-        for (const job of await this.list()) {
-          if (!['queued', 'running', 'ready'].includes(job.status)) continue;
-          const item = await this.owned(job.id);
-          if (item.maintenance?.projectId === maintenance.projectId && item.maintenance.commit === maintenance.commit &&
-              item.evidenceIds.join() === [...parsed.evidenceIds].sort().join() &&
-              item.ceiling.maxSensitivity === ceiling.maxSensitivity &&
-              [...item.ceiling.scopes].sort().join() === [...ceiling.scopes].sort().join()) {
-            if (job.status === 'ready') {
-              if (!item.plan) continue;
-              try { await this.port.preview(item.plan, item.ceiling); }
-              catch (error) {
-                if (error instanceof AgentMemoryError && error.code==='VALIDATION_FAILED') continue;
-                throw error;
-              }
-            }
-            return job;
-          }
-        }
-      }
+      const active = await this.activeMaintenance(maintenance, parsed.evidenceIds, ceiling);
+      if (active) return active;
       if ((await this.store.ids()).length >= 100) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Remove completed Wiki jobs before enqueueing more');
       await this.port.evidence(parsed.evidenceIds, ceiling);
       const timestamp = nowIso();
@@ -191,6 +196,8 @@ export class WikiJobs {
       const job = await this.owned(id);
       if (!['failed', 'cancelled'].includes(job.status) || job.attempts >= 3) throw invalid();
       await this.port.evidence(job.evidenceIds, job.ceiling);
+      const active = await this.activeMaintenance(job.maintenance, job.evidenceIds, job.ceiling);
+      if (active) return active;
       job.status = 'queued'; job.stage = 'queued'; job.updatedAt = nowIso(); job.finishedAt = null; job.claim = null;
       job.cancelRequested = false; job.error = null; job.plan = null;
       await this.store.write(job); return view(job);

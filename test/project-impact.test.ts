@@ -664,10 +664,16 @@ test('combined current sources let maintenance prepare and enqueue two changed p
   const prepared = await v.projectImpact({ action: 'prepare', id: a!.id, version: a!.version, confirm: true });
   assert.ok(prepared.action === 'prepare' && prepared.plan);
   assert.deepEqual(prepared.plan.sourceIds.slice().sort(), current.slice().sort());
+  const firstQueue = await v.projectImpact({ action: 'enqueue', ...handle(a!), confirm: true });
+  assert.ok(firstQueue.action === 'enqueue');
+  await v.wikiCancelJob(firstQueue.job.id);
   const queue = await v.projectImpact({ action: 'enqueue', id: b!.id, version: b!.version, confirm: true });
   assert.ok(queue.action === 'enqueue');
   const same = await v.projectImpact({ action: 'enqueue', id: a!.id, version: a!.version, confirm: true });
   assert.ok(same.action === 'enqueue' && same.job.id === queue.job.id);
+  assert.notEqual(queue.job.id, firstQueue.job.id);
+  assert.equal((await v.wikiRetryJob(firstQueue.job.id)).id, queue.job.id);
+  assert.equal((await v.wikiJobs()).filter((j) => j.status === 'queued').length, 1);
   assert.equal((await v.wikiRunJob({ id: queue.job.id }))?.status, 'ready');
   const review = await v.wikiReviewJob(queue.job.id);
   assert.deepEqual(review.plan.sourceIds.slice().sort(), current.slice().sort());
@@ -710,8 +716,17 @@ test('an unrelated paragraph approval cannot block a single maintenance source o
     sources: [{ id, paragraph: 1 }],
     confirm: true,
   });
-  await commit('guide.md', fact(4100) + '\n\nDifferent release.');
-  await capture();
+  const commitB = await commit('guide.md', fact(4100) + '\n\nDifferent release.');
+  const to = String((await capture()).meta.id);
+  await v.reviewProject({
+    action: 'both',
+    id: wikiPageId('source:' + old.evidenceId),
+    revision: 1,
+    commit: commitB,
+    from: id,
+    to,
+    confirm: true,
+  });
   const newer = await v.capture({
     content: 'Unrelated new information',
     scope: 'project',
@@ -777,4 +792,39 @@ test('a subscription for a separate document can refresh without borrowing a par
   assert.ok(refreshed.action === 'refresh');
   await v.wikiApply(refreshed.plan);
   assert.ok(!(await list(v)).watches[0]!.changed);
+});
+
+test('a changed subscription supported only by earlier paragraphs can prepare the current version and refresh', async (t) => {
+  const { vault: v, initial, ev, commit, capture, watch, fact, calls } = await watched(t);
+  for (const id of [wikiPageId('source:' + ev), watch.pageId])
+    await v.reviewProject({
+      action: 'review',
+      id,
+      revision: 1,
+      commit: initial,
+      sources: [{ id: ev, paragraph: 1 }],
+      confirm: true,
+    });
+  await commit('guide.md', fact(4100) + '\n\nMore details.');
+  const next = String((await capture()).meta.id);
+  const pending = await list(v),
+    w = pending.watches[0]!;
+  assert.equal(w.changed, true);
+  assert.equal(w.ready, false);
+  assert.equal(pending.groups.length, 1);
+  assert.equal(pending.groups[0]!.latest, next);
+  const count = calls.length;
+  await assert.rejects(v.projectImpact({ action: 'refresh', ...handle(w), confirm: true }), invalid);
+  assert.equal(calls.length, count);
+  const prepared = await v.projectImpact({ action: 'prepare', ...handle(pending.groups[0]!), confirm: true });
+  assert.ok(prepared.action === 'prepare' && prepared.plan);
+  await v.wikiApply(prepared.plan);
+  const updated = (await list(v)).watches[0]!;
+  assert.ok(updated.ready);
+  const refreshed = await v.projectImpact({ action: 'refresh', ...handle(updated), confirm: true });
+  assert.ok(refreshed.action === 'refresh');
+  assert.deepEqual(refreshed.answer.citations[0]!.evidence, [(await v.get(next)).path]);
+  await v.wikiApply(refreshed.plan);
+  assert.equal((await list(v)).watches[0]?.changed, false);
+  assert.ok((await v.recall('Atlas')).wikiPages.some((p) => p.id === wikiPageId('source:' + ev)));
 });

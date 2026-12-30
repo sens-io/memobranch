@@ -925,21 +925,6 @@ export class WikiEngine {
     }
     const changed = new Set(report.checks.filter(c => c.status === 'changed' || c.status === 'missing').map(c => c.id));
     if (state.ordinaryOnly) {
-      // Maintenance approval covers only the displayed source set. Don't
-      // bring a paragraph from another version into a new compilation if
-      // its full replacement is outside that set. Propagate the omission to
-      // dependents before navigation, preview and apply.
-      if (state.maintenance) {
-        const inputs = state.sourceIds.map(id => state.evidence.get(id));
-        const covered = new Set<string>();
-        for (const paths of history.values()) for (const [path, next] of paths) if (next) covered.add(path);
-        for (const check of report.checks) if (check.status === 'current' && check.sources.some(source => {
-          if (source.match !== 'paragraph') return false;
-          const old = state.evidence.get(source.id);
-          return old && !covered.has(old.path) && !inputs.some(next => next && next.meta.sourceUri === old.meta.sourceUri &&
-            next.meta.scope === old.meta.scope && next.meta.sensitivity === old.meta.sensitivity);
-        })) blocked.add(check.id);
-      }
       const old = olderExternalReferences(state.evidence.values());
       if (state.sourceIds.some(id => old.has(state.evidence.get(id)?.path ?? ''))) fail('Maintenance source changed');
       for (const page of state.eligible.values()) if (page.meta.evidence.some(path => old.has(path))) {
@@ -947,9 +932,26 @@ export class WikiEngine {
         blocked.add(page.meta.id);
       }
       // A previous analysis can also rely on an obsolete page indirectly.
+      const inputs = state.sourceIds.map(id => state.evidence.get(id));
+      const partial = state.maintenance ? report.checks.filter(c => c.status === 'current' && c.sources.some(s => s.match === 'paragraph')) : [];
       let more = true;
       while (more) {
         more = false;
+        // A paragraph may support an earlier statement. New maintenance
+        // claims also need a supplied full text or a visible current version.
+        // Recompute after exclusions so an obsolete page cannot provide it.
+        if (partial.length) {
+          const covered = new Set<string>();
+          for (const [id, paths] of history) if (!blocked.has(id)) {
+            for (const [path, next] of paths) if (next) covered.add(path);
+          }
+          for (const check of partial) if (!blocked.has(check.id) && check.sources.some(source => {
+            if (source.match !== 'paragraph') return false;
+            const prior = state.evidence.get(source.id);
+            return prior && !covered.has(prior.path) && !inputs.some(next => next && next.meta.sourceUri === prior.meta.sourceUri &&
+              next.meta.scope === prior.meta.scope && next.meta.sensitivity === prior.meta.sensitivity);
+          })) { blocked.add(check.id); more = true; }
+        }
         for (const page of state.eligible.values()) {
           if (blocked.has(page.meta.id)) continue;
           if ([...page.meta.links,...Object.keys(page.meta.dependencies)].some(k => blocked.has(state.eligible.get(k)?.meta.id ?? ''))) {

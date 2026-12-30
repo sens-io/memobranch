@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createContext, runInContext } from 'node:vm';
 import { webScript } from '../src/web-ui.js';
 
-type Listener = (event: { preventDefault(): void; stopPropagation(): void }) => unknown;
+type Listener = (event: { currentTarget: Element; preventDefault(): void; stopPropagation(): void }) => unknown;
 
 /** A small DOM that runs the shipped event handlers and real fetch wrapper. */
 class Element {
@@ -42,14 +42,14 @@ class Element {
   getAttribute(key: string) { return this.attributes.get(key) ?? null; }
   removeAttribute(key: string) { this.attributes.delete(key); }
   addEventListener(type: string, listener: Listener) { this.listeners.set(type, [...this.listeners.get(type) ?? [], listener]); }
-  async fire(type: string) { if (type === 'click' && this.disabled) return; for (const listener of this.listeners.get(type) ?? []) await listener({ preventDefault() {}, stopPropagation() {} }); }
+  async fire(type: string) { if (type === 'click' && this.disabled) return; for (const listener of this.listeners.get(type) ?? []) await listener({ currentTarget: this, preventDefault() {}, stopPropagation() {} }); }
   querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }
   querySelectorAll(selector: string): Element[] { return nodes(this).slice(1).filter(node => selector.split(',').some(part => part.trim().startsWith('.') ? node.className.split(' ').includes(part.trim().slice(1)) : node.tagName === part.trim())); }
   closest(selector: string): Element | null { return this.tagName === selector ? this : this.parent?.closest(selector) ?? null; }
   focus() {}
   click() { void this.fire('click'); }
   showModal() { this.open = true; }
-  close() { this.open = false; for (const listener of this.listeners.get('close') ?? []) listener({ preventDefault() {}, stopPropagation() {} }); }
+  close() { this.open = false; for (const listener of this.listeners.get('close') ?? []) listener({ currentTarget: this, preventDefault() {}, stopPropagation() {} }); }
 }
 
 const nodes = (node: Element): Element[] => [node, ...node.children.flatMap(nodes)];
@@ -1051,4 +1051,32 @@ test('import UI: source mismatch, key errors and completed-copy identifiers rema
  const ui=harness(request=>request.operation==='shared-import-apply'?{ok:false,json:async()=>({error:{code:'AUTHORIZATION_DENIED',completedImport:{evidenceId:'ev-123456789abc',commit:'c'.repeat(40),duplicate:false}}})}:importRoute(request)),view=await importsPage(ui);
  await prepareImportCopy(view);named(view,'copyChecked').checked=true;await named(view,'copyChecked').fire('change');await button(view,'确认复制为证据').fire('click');await settle();
  assert.match(view.textContent,/已保留导入证据（请先核查）/);assert.equal(ui.requests.length,3);assert.equal(named(view,'importEvidenceId').value,'');assert.equal(button(view,'重试原复制方案').disabled,false);
+});
+
+test('inbox queue actions show the job and offer a reload when the next enqueue fails', async () => {
+  let calls = 0;
+  const ui = harness(({ operation, data }) => {
+    if (operation === 'project-status') return success({ configured: true });
+    if (operation === 'inbox' && data.action === 'list') return success({
+      commit: '1'.repeat(40), preferences: true, watches: [], unavailable: [],
+      groups: [{ id: 'one', version: 'rev', path: 'guide.md', status: 'open', kind: 'changed',
+        latest: 'ev-one', additional: [{ path: 'extra.md', evidenceId: 'ev-other' }],
+        pages: [], sources: ['ev-old'], questions: [] }],
+    });
+    assert.equal(operation, 'inbox');
+    assert.equal(data.action, 'enqueue');
+    assert.equal(data.version, 'rev');
+    assert.equal(data.confirm, true);
+    return ++calls === 1 ? success({ job: { id: 'wj-demo', status: 'queued' } }) : failure('conflict');
+  });
+  const root = await ui.run('inbox()') as Element;
+  const queue = button(root, '加入编译队列');
+  await queue.fire('click');
+  assert.equal(queue.disabled, false);
+  assert.match(root.textContent, /wj-demo/);
+  button(root, '查看并启动任务');
+  await queue.fire('click');
+  assert.equal(queue.disabled, false);
+  button(root, '重读列表');
+  assert.equal(calls, 2);
 });

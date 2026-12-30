@@ -229,6 +229,7 @@ export async function projectImpact(
           }
       }
       const changes = new Map<string, Group>();
+      const available = new Map<string, Group>();
       const byPage = new Map<string, Set<string>>();
       for (const [id, items] of families) {
         throwIfCancelled();
@@ -249,6 +250,7 @@ export async function projectImpact(
           pages: new Map(),
           questions: new Set(),
         };
+        available.set(id, group);
         for (const e of referenced) {
           if (e === latest) continue;
           for (const page of references.get(e.path) ?? []) {
@@ -321,7 +323,7 @@ export async function projectImpact(
           (previous || m.projectReview?.sources.some((s) => s.id === e.meta.id))
         );
       };
-      const selected = (w: Watch) => {
+      const targetOf = (w: Watch) => {
         const prior = w.pending?.find((p) => stored.has(p.pageId + '.md'));
         if (prior) {
           const doc = byId.get(prior.pageId);
@@ -339,6 +341,39 @@ export async function projectImpact(
         const q = questionOf(page);
         if (!q || hash([binding, q.title, q.question, q.pageType]) !== w.id) return;
         const cited = q.cited.map((item) => ({ ...item, current: byId.get(item.id)?.meta.revision ?? null }));
+        return { w, page, q, cited };
+      };
+      const targets = prefs.watches.flatMap((w) => targetOf(w) ?? []);
+      // Keep a paragraph approval valid for its original claim. A changed
+      // subscription needs a complete replacement for a new answer. Add
+      // only its own partial references, never other unrelated approvals.
+      for (const { w, page, cited } of targets) {
+        if (w.paused || page.meta.projectReview?.historical) continue;
+        if (
+          !byPage.has(page.meta.id) &&
+          !blocked.has(page.meta.id) &&
+          !cited.some((c) => c.current !== c.revision || blocked.has(c.id) || byPage.has(c.id))
+        )
+          continue;
+        for (const id of [page.meta.id, ...cited.map((c) => c.id)]) {
+          const participant = byId.get(id);
+          if (!participant) continue;
+          for (const source of decisions.get(id)?.sources ?? []) {
+            if (source.match !== 'paragraph') continue;
+            const prior = byEvidenceId.get(source.id);
+            if (!prior) continue;
+            const group = available.get(family(prior));
+            if (!group) continue;
+            changes.set(group.id, group);
+            group.old.set(prior.meta.id, prior);
+            group.pages.set(id, ref(participant));
+            const involved = byPage.get(id) ?? new Set<string>();
+            involved.add(group.id);
+            byPage.set(id, involved);
+          }
+        }
+      }
+      const watches = targets.map(({ w, page, q, cited }) => {
         const ids = new Set([
           ...(byPage.get(page.meta.id) ?? []),
           ...cited.flatMap((c) => [...(byPage.get(c.id) ?? [])]),
@@ -405,8 +440,7 @@ export async function projectImpact(
           groups: [...ids],
           pageType: q.pageType,
         };
-      };
-      const watches = prefs.watches.flatMap((w) => selected(w) ?? []);
+      });
       const unavailable = prefs.watches
         .filter((w) => !watches.some((view) => view.id === w.id))
         .map((w) => ({ id: w.id, version: hash([w, 'unavailable']) }));

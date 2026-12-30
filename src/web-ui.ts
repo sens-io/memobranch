@@ -621,7 +621,7 @@ async function jobs(){
  function action(label,operation,job,message){
   const control=button(label,async()=>{if(control.disabled||!valid()||!confirm(message))return;control.disabled=true;
    try{const result=await api(operation,{id:job.id,confirm:true});if(!valid())return;
-    toast(operation==='jobs-run'?'执行请求已接收；以任务状态为准':operation==='jobs-retry'?'已重新排队；点击执行才会调用模型':'任务操作已保存');await refresh();return result;
+    toast(operation==='jobs-run'?'执行请求已接收；以任务状态为准':operation==='jobs-retry'?(result.id===job.id?'已重新排队，点击执行才会调用模型':'已找到相同的维护任务，未重复排队'):'任务操作已保存');await refresh();return result;
    }catch(e){if(valid())toast(e.message+'；请先刷新确认状态，再决定是否重试。');}
    finally{control.disabled=false;}
   },operation==='jobs-remove'?'danger':'');return control;
