@@ -270,7 +270,12 @@ export async function wikiBundle(
     const base = render(current, proof);
     const edits = request.action === 'return' ? readEdits(current, base, request.files) : [];
     const changes = edits.map(({ key, body }) => ({ key, body }));
-    const content = stableWikiJson({ kind: 'memobranch-return-v1', base: proof, changes });
+    // The evidence document stores JSON, not live Markdown relative to the
+    // evidence directory. Escape the link delimiter without changing JSON values.
+    const content = stableWikiJson({ kind: 'memobranch-return-v1', base: proof, changes }).replaceAll(
+      '](',
+      '\\u005d('
+    );
     if (request.action === 'return' && content.length > current.limit)
       invalid('Returned edits exceed the configured evidence limit');
     const approval = await signer.sign({

@@ -351,3 +351,146 @@ test('expiry after preparing the reviewed Wiki pages rolls the whole change back
   assert.equal((await v.get(wikiPageId(guide))).meta.revision, 1);
   assert.match((await v.get(result.evidenceId)).body, /测试环境/);
 });
+
+async function returnPlan(v: MemoryVault, files: Record<string, string>) {
+  const args = { action: 'return', files };
+  const preview = await v.wikiBundle(args);
+  if (preview.status !== 'preview') throw Error('Expected a preview');
+  const saved = await v.wikiBundle({ ...args, approval: preview.approval });
+  if (saved.status !== 'proposed') throw Error('Expected a proposal');
+  return saved;
+}
+
+test('different authorized reviewers can approve the same exact edit despite unrelated visible records', async (t) => {
+  const { v, project, tenant, changes } = await linked(t);
+  const isolated = new MemoryVault(v.root, {
+    project,
+    masterKey,
+    principal: {
+      ...localAdminPrincipal(),
+      id: 'author',
+      tenantId: tenant,
+      permissions: ['read', 'write'],
+      scopes: ['project'],
+    },
+  });
+  const review = new MemoryVault(v.root, {
+    project,
+    masterKey,
+    principal: {
+      ...localAdminPrincipal(),
+      id: 'reviewer',
+      tenantId: tenant,
+      permissions: ['read', 'review'],
+      scopes: ['project', 'public'],
+    },
+  });
+  const item = await v.capture({
+    content: 'Unrelated public fact',
+    scope: 'public',
+    sensitivity: 'public',
+    extract: false,
+  });
+  const candidate = await v.propose(
+    {
+      key: 'Unrelated',
+      statement: 'Unrelated public fact',
+      kind: 'fact',
+      scope: 'public',
+      sensitivity: 'public',
+      confidence: 1,
+      explicit: true,
+      conditions: [],
+      tags: [],
+    },
+    [item.evidencePath]
+  );
+  const unrelated = await v.approve(candidate.id);
+  // Populate a large approved catalog without 100 independent Git transactions.
+  const original = await readFile(join(v.root, unrelated.memoryPath), 'utf8');
+  const extra: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    const id = 'mem-' + i.toString(16).padStart(12, '0');
+    const path = 'wiki/public/fact/' + id + '.md';
+    await writeFile(
+      join(v.root, path),
+      original.replaceAll(unrelated.memoryId, id).replaceAll('Unrelated', 'Other ' + i)
+    );
+    extra.push(path);
+  }
+  await v.git.commit('Fixture: approved unrelated records', v.principal, extra);
+  assert.ok((await v.wikiCatalog()).length > 100);
+  const own = await returnPlan(v, changes);
+  const authored = await returnPlan(isolated, changes);
+  const preview = await review.wikiPreview(authored.plan);
+  assert.equal(preview.pages.length, 2);
+  assert.deepEqual([...own.plan.contextKeys].sort(), [...authored.plan.contextKeys].sort());
+  assert.ok(!Object.hasOwn(own.plan.snapshot, unrelated.memoryPath));
+  assert.ok(!Object.hasOwn(own.plan.snapshot, item.evidencePath));
+  const applied = await review.wikiApply(authored.plan);
+  assert.equal(applied.pageIds.length, 2);
+  await assert.rejects(review.wikiPreview(authored.plan), invalid);
+});
+
+test('a private dependent cannot silently retain an old answer after public edits and can be corrected separately', async (t) => {
+  const { v, llm, changes, source } = await linked(t);
+  const privateEvidence = await v.capture({
+    content: 'Restricted runbook',
+    scope: 'project',
+    sensitivity: 'sensitive',
+    extract: false,
+  });
+  const target = 'source:' + privateEvidence.evidenceId;
+  const title = 'PrivateAtlas';
+  const draft = (id: string, body: string) => ({
+    key: 'source:' + id,
+    title,
+    pageType: 'source',
+    summary: 'Internal notes',
+    body,
+    evidenceIds: [id],
+    links: [main],
+    status: 'active',
+    conditions: [],
+    uncertainty: [],
+  });
+  llm.wiki = async <T>(op: string, input: object) => {
+    if (op === 'navigate') return { keys: [main] } as T;
+    const id = (input as { sources: { id: string }[] }).sources[0]!.id;
+    return { pages: [draft(id, 'PrivateAtlas port is 4100 for all uses')] } as T;
+  };
+  await v.wikiIngest({ evidenceIds: [privateEvidence.evidenceId], apply: true });
+  const hasPrivate = async () =>
+    (await v.search('PrivateAtlas', { includeSensitive: true })).some((h) => h.id === wikiPageId(target));
+  assert.equal(await hasPrivate(), true);
+  const received = await returnPlan(v, changes);
+  assert.doesNotMatch(JSON.stringify(received.plan), /PrivateAtlas/);
+  assert.ok(received.plan.contextKeys.includes(source));
+  await v.wikiApply(received.plan);
+  assert.equal(await hasPrivate(), false);
+  assert.ok(!(await v.wikiCatalog()).some((p) => p.key === target));
+  assert.ok((await v.wikiLint()).issues.some((i) => i.kind === 'stale' && i.pageKeys.includes(target)));
+  assert.equal((await v.doctor()).healthy, true);
+  const json = (await v.get(received.evidenceId)).body.split('\n\n').slice(1).join('\n\n');
+  const captured = JSON.parse(json) as { changes: { key: string; body: string }[] };
+  assert.ok(captured.changes.find((c) => c.key === main)!.body.includes('[Guide](' + second + '#server)'));
+  llm.wiki = async <T>(op: string, input: object) => {
+    assert.equal(op, 'compile');
+    const id = (input as { sources: { id: string }[] }).sources[0]!.id;
+    return {
+      pages: [
+        draft(id, 'Correction source'),
+        {
+          ...draft(privateEvidence.evidenceId, 'PrivateAtlas port 4100 applies only to development.'),
+          evidenceIds: [privateEvidence.evidenceId, id],
+        },
+      ],
+    } as T;
+  };
+  const fixed = await v.wikiCorrect(target, 'Use the reviewed development conditions.', { expectedRevision: 1 });
+  assert.equal(await hasPrivate(), false);
+  assert.ok((await v.wikiPreview(fixed.plan)).affectedPageKeys.includes(target));
+  await v.wikiApply(fixed.plan);
+  assert.equal(await hasPrivate(), true);
+  assert.match((await v.get(wikiPageId(target))).body, /only to development/);
+});

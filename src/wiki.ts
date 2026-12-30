@@ -43,6 +43,7 @@ export interface WikiPort {
 
 interface State {
   ordinaryOnly?: true;
+  correctionKeys?: string[] | undefined;
   omitFromPrompt?: Set<string>;
   project?: ProjectSnapshot;
   screened?: boolean;
@@ -203,7 +204,8 @@ export class WikiEngine {
     };
     const result = await this.port.mutate('review', 'wiki-apply', async () => {
       await checkBranch?.();
-      const state = await this.load('review', false, plan.ordinaryOnly ? {} : plan.merge?.selection ?? plan.integration?.selection);
+      const state = await this.load('review', false, plan.ordinaryOnly ? {} : plan.merge?.selection ?? plan.integration?.selection,
+        plan.kind === 'repair' ? plan.pages.map(page => page.key) : undefined);
       if (plan.ordinaryOnly) state.ordinaryOnly = true;
       state.sourceIds = plan.sourceIds;
       await this.screenProject(state, project);
@@ -220,12 +222,21 @@ export class WikiEngine {
         if (state.eligible.get(plan.merge.key)?.meta.originHash === sha256(stable(plan))) return replay();
       }
       this.assertConfig(state, plan.configHash);
-      this.assertSnapshot(state, plan.snapshot);
+      this.assertSnapshot(state, plan.snapshot, plan.kind === 'exchange' ? plan.contextKeys : undefined);
       const pages = await this.prepare(state, plan, 'review');
       if (plan.kind === 'exchange') {
         const actor = stable(this.port.principal);
         validateExchange = () => {
           if (actor !== stable(this.port.principal)) fail('Exchange approver changed');
+          for (const key of plan.contextKeys) {
+            const item = required(state.eligible.get(key), 'Exchange support unavailable');
+            const doc = state.documents.get(item.path);
+            authorize(this.port.principal, 'review', { ...item.meta, tenantId: state.config.tenantId });
+            if (item.meta.expiresAt && Date.parse(item.meta.expiresAt) <= Date.now() ||
+                doc?.meta.type === 'memory' && !factEffectiveAt(doc.meta as unknown as MemoryMeta)) {
+              fail('Edited page expired before approval');
+            }
+          }
           for (const {meta} of pages) {
             authorize(this.port.principal,'review',{...meta,tenantId:state.config.tenantId});
             if (meta.expiresAt && Date.parse(meta.expiresAt) <= Date.now()) fail('Edited page expired before approval');
@@ -289,13 +300,14 @@ export class WikiEngine {
     const project = this.port.project ? await openProject(this.port.project) : undefined;
     if ((project || plan.project) && (!project || !plan.project || project.commit !== plan.project.commit || project.projectId !== plan.project.projectId)) projectError();
     if (plan.integration) assertWikiIntegrationPlanSize(plan);
-    const state = await this.load('read', false, plan.ordinaryOnly ? {} : plan.merge?.selection ?? plan.integration?.selection);
+    const state = await this.load('read', false, plan.ordinaryOnly ? {} : plan.merge?.selection ?? plan.integration?.selection,
+        plan.kind === 'repair' ? plan.pages.map(page => page.key) : undefined);
     if (plan.ordinaryOnly) state.ordinaryOnly = true;
     state.sourceIds = plan.sourceIds;
     await this.screenProject(state, project);
     await this.verify(plan, 'plan');
     this.assertConfig(state, plan.configHash);
-    this.assertSnapshot(state, plan.snapshot);
+    this.assertSnapshot(state, plan.snapshot, plan.kind === 'exchange' ? plan.contextKeys : undefined);
     // Refiling the same signed answer is an idempotent apply, even when
     // unrelated knowledge arrived since the first filing.
     const filed = plan.query && state.eligible.get(plan.query.key);
@@ -323,6 +335,13 @@ export class WikiEngine {
   async pageByKey(key: string, selection?: { includeSensitive?: boolean; includeSecret?: boolean }): Promise<Page> {
     const state = await this.load('read', false, selection);
     return required(state.eligible.get(key), 'Wiki page is unavailable');
+  }
+
+  /** An outdated dependent stays available for an explicit correction, never for ordinary queries. */
+  async correctionTarget(key: string): Promise<Page> {
+    const state = await this.load('read', false, undefined, [key]);
+    await this.screenProject(state);
+    return required(state.eligible.get(key), 'Wiki correction target is unavailable');
   }
 
   /** A retained compiled copy supports a human draft; it is never new raw verification. */
@@ -488,7 +507,7 @@ export class WikiEngine {
   /** A correction remains a proposal, grounded in a separately captured human instruction. */
   async correct(options: { key: string; evidenceId: string; expectedRevision: number }): Promise<WikiPlan> {
     authorize(this.port.principal, 'read');
-    const state = await this.load('write');
+    const state = await this.load('write', false, undefined, [options.key]);
     await this.screenProject(state);
     const target = required(state.eligible.get(options.key), 'Wiki correction target is unavailable');
     if (options.key.startsWith('legacy:')) fail('Correct legacy memories through the existing candidate review workflow');
@@ -672,7 +691,7 @@ export class WikiEngine {
       }).filter((hit) => hit.score > 0).sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, options.limit ?? state.config.limits.maxResults);
   }
 
-  private async load(permission: Permission, tolerant = false, selection?: { includeSensitive?: boolean; includeSecret?: boolean }): Promise<State> {
+  private async load(permission: Permission, tolerant = false, selection?: { includeSensitive?: boolean; includeSecret?: boolean }, correctionKeys?: string[]): Promise<State> {
     throwIfCancelled();
     const config = await this.port.config();
     authorize(this.port.principal, permission, { tenantId: config.tenantId });
@@ -680,6 +699,7 @@ export class WikiEngine {
     const documents = tolerant ? scans.flatMap((scan) => scan.documents) : [...await this.port.read('wiki', permission, selection), ...await this.port.read('evidence', permission, selection)];
     const state: State = { sourceIds: [], permission, config, documents: new Map(), pages: new Map(), rules: [], evidence: new Map(), imports: new Map(), receipts: [], eligible: new Map(), issues: scans.flatMap((scan) => scan.errors.map(() => ({ kind: 'invalid-document', message: 'An authorized managed document failed schema or integrity validation; inspect doctor diagnostics.', pageKeys: [], evidenceIds: [], pageVersions: {} }))) };
     if (selection) state.selection = selection;
+    state.correctionKeys = correctionKeys;
     for (const document of documents) {
       state.documents.set(document.path, document);
       const type = document.meta.type;
@@ -740,6 +760,7 @@ export class WikiEngine {
       const linked = state.pages.get(key);
       if (!linked) return 'unavailable-link';
       if ((page.meta.dependencies[key] ?? 0) > linked.meta.revision) return 'invalid-revision';
+      if (!state.correctionKeys?.includes(page.meta.key) && missingReturnedEvidence(page, linked, state.documents)) return 'stale';
       const reason = this.ineligible(state, linked, visited);
       if (reason) return reason;
       dependencies.push(linked.meta);
@@ -847,7 +868,7 @@ export class WikiEngine {
       }
     };
     const current = await this.port.readSnapshot(state.permission, async () => {
-      const current = await this.load(state.permission, false, state.selection);
+      const current = await this.load(state.permission, false, state.selection, state.correctionKeys);
       current.sourceIds = state.sourceIds;
       if (state.ordinaryOnly) current.ordinaryOnly = true;
       if (state.screened) await this.screenProject(current, state.project);
@@ -867,8 +888,21 @@ export class WikiEngine {
     return sealed;
   }
 
-  private assertSnapshot(state: State, snapshot: Record<string, string>): void {
-    if (stable(this.snapshot(state)) !== stable(snapshot)) fail('Wiki inputs changed; regenerate the plan or answer before applying');
+  private planSnapshot(state: State, exchangeKeys?: string[]): Record<string, string> {
+    if (!exchangeKeys) return this.snapshot(state);
+    const paths = new Set(state.rules.map(rule => rule.path));
+    for (const key of exchangeKeys) {
+      const page = required(state.eligible.get(key), 'Exchange support changed');
+      paths.add(page.path);
+      for (const path of page.meta.evidence) paths.add(path);
+    }
+    for (const id of state.sourceIds) paths.add(required(state.evidence.get(id), 'Exchange evidence unavailable').path);
+    return Object.fromEntries([...paths].sort().map(path =>
+      [path, sha256(stable(required(state.documents.get(path), 'Exchange input unavailable')))]));
+  }
+
+  private assertSnapshot(state: State, snapshot: Record<string, string>, exchangeKeys?: string[]): void {
+    if (stable(this.planSnapshot(state, exchangeKeys)) !== stable(snapshot)) fail('Wiki inputs changed; regenerate the plan or answer before applying');
   }
 
   private signature(state: State, sourceIds: string[]): string {
@@ -878,11 +912,23 @@ export class WikiEngine {
   private async makePlan(state: State, kind: WikiPlan['kind'], pages: WikiPageDraft[], contextKeys: string[], sourceIds: string[], receiptId?: string, query?: WikiPlan['query'], merge?: WikiPlan['merge'], integration?: WikiPlan['integration']): Promise<WikiPlan> {
     // Navigation titles and summaries are information too: their restrictions
     // travel with the result, even when the model did not request the full body.
-    const observedKeys = unique([...contextKeys, ...state.eligible.keys()]);
     const expanded = this.expandDependentDrafts(state, pages);
+    // A manual edit doesn't inspect the entire catalog. Bind the selection,
+    // every affected page and their transitive support, even through cycles.
+    const observed = new Set(contextKeys);
+    if (kind === 'exchange') {
+      for (const page of expanded) observed.add(page.key);
+      for (const key of observed) {
+        const page = required(state.eligible.get(key), 'Exchange support unavailable');
+        for (const dependency of [...page.meta.links, ...Object.keys(page.meta.dependencies)]) observed.add(dependency);
+      }
+    } else {
+      for (const key of state.eligible.keys()) observed.add(key);
+    }
+    const observedKeys = [...observed];
     const payload = { version: 1 as const, vaultId: state.config.vaultId,
       ...(state.ordinaryOnly && { ordinaryOnly: true as const }),
-      ...(state.project && { project: { projectId: state.project.projectId, commit: state.project.commit } }), kind, pages: expanded, contextKeys: observedKeys, sourceIds, snapshot: this.snapshot(state), configHash: sha256(stable(state.config)), ruleIds: Object.keys(ruleVersions(state)), ...this.planManifest(state, expanded, observedKeys, sourceIds), ...(receiptId ? { receiptId } : {}), ...(query ? { query } : {}), ...(merge ? { merge } : {}), ...(integration ? { integration } : {}) };
+      ...(state.project && { project: { projectId: state.project.projectId, commit: state.project.commit } }), kind, pages: expanded, contextKeys: observedKeys, sourceIds, snapshot: this.planSnapshot(state, kind === 'exchange' ? observedKeys : undefined), configHash: sha256(stable(state.config)), ruleIds: Object.keys(ruleVersions(state)), ...this.planManifest(state, expanded, observedKeys, sourceIds), ...(receiptId ? { receiptId } : {}), ...(query ? { query } : {}), ...(merge ? { merge } : {}), ...(integration ? { integration } : {}) };
     const unsigned = { ...payload, ...(integration ? { receiptId: integrationReceiptId(payload) } : {}) };
     if (integration) assertWikiIntegrationPlanSize({ ...unsigned, proof: '0'.repeat(64) });
     return checked(wikiPlanSchema, await this.sealWithState(state, unsigned, 'plan'));
@@ -968,7 +1014,7 @@ export class WikiEngine {
     if (plan.vaultId !== state.config.vaultId) fail('Wiki plan belongs to another vault');
     if (unique(plan.pages.map((page) => page.key)).length !== plan.pages.length) fail('Duplicate Wiki target');
     if (this.expandDependentDrafts(state, plan.pages).length !== plan.pages.length) fail('Wiki plan omitted required dependent-page updates');
-    if ([...state.eligible.keys()].some((key) => !plan.contextKeys.includes(key))) fail('Wiki plan must retain the entire catalog information boundary');
+    if (plan.kind !== 'exchange' && [...state.eligible.keys()].some((key) => !plan.contextKeys.includes(key))) fail('Wiki plan must retain the entire catalog information boundary');
     if (stable([...plan.ruleIds].sort()) !== stable(Object.keys(ruleVersions(state)).sort())) fail('Wiki plan must retain current operational rules');
     const expectedManifest = this.planManifest(state, plan.pages, plan.contextKeys, plan.sourceIds);
     for (const field of ['expectedRevisions', 'relevantPageVersions', 'ruleVersions', 'sourceHashes'] as const) if (stable(plan[field]) !== stable(expectedManifest[field])) fail('Wiki review manifest changed; regenerate the plan');
@@ -985,7 +1031,7 @@ export class WikiEngine {
       if (old && !state.eligible.has(draft.key)) fail('Cannot overwrite withdrawn or invalid Wiki knowledge');
       if (old && old.meta.pageType !== draft.pageType) fail('A Wiki page purpose cannot change in place');
       // A manual round trip used only the selected pages. The signed manifest
-      // still checks all catalog versions for changed dependents on apply.
+      // still includes every affected dependent and its original support.
       const context = plan.kind === 'exchange' && old
         ? [old, ...Object.keys(old.meta.dependencies).map(key => required(state.eligible.get(key),'Previous dependency unavailable'))]
         : unique([...consulted, ...(old ? [old] : [])]);
@@ -1178,6 +1224,13 @@ function literalBlock(value: string): string {
   return `${fence}\n${value}\n${fence}`;
 }
 
+// A new return can change facts while some readers cannot see the dependent
+// pages. A metadata-only revision with unchanged evidence remains usable.
+function missingReturnedEvidence(page: Page, linked: Page, documents: Map<string, Document>): boolean {
+  return linked.meta.evidence.some(path => !page.meta.evidence.includes(path) &&
+    String(documents.get(path)?.meta.sourceUri).startsWith('urn:memobranch:wiki-return:'));
+}
+
 function renderPage(draft: WikiPageDraft, path: string, evidence: string[], state: State, drafts: WikiPageDraft[]): string {
   if (draft.body.includes(generatedLinksMarker)) fail('Wiki draft contains a reserved generated-content marker');
   // Model-provided relative Markdown links must resolve to the actual bounded plan context.
@@ -1231,6 +1284,7 @@ export function renderPublicWikiCatalog(documents: Document[]): string {
       const linked = byKey.get(key);
       return Boolean(linked && eligible(linked, visited)
         && (page.meta.dependencies[key] ?? 0) <= linked.meta.revision
+        && !missingReturnedEvidence(page, linked, safe)
         && (linked.meta.status !== 'conflicted' || page.meta.status === 'conflicted')
         && linked.meta.conditions.every((condition) => page.meta.conditions.includes(condition))
         && linked.meta.uncertainty.every((uncertainty) => page.meta.uncertainty.includes(uncertainty))

@@ -645,7 +645,7 @@ export class MemoryVault {
         || typeof instruction !== 'string' || !instruction.trim() || instruction.length > config.limits.maxContentCharacters) {
       throw new AgentMemoryError('VALIDATION_FAILED', 'A current Wiki key and bounded correction instruction are required');
     }
-    const target = await this.settledRead(() => this.wikiEngine().pageByKey(key));
+    const target = await this.settledRead(() => this.wikiEngine().correctionTarget(key));
     if (options.expectedRevision !== undefined && (!Number.isSafeInteger(options.expectedRevision)
       || options.expectedRevision < 1 || target.meta.revision !== options.expectedRevision)) {
       throw new AgentMemoryError('VALIDATION_FAILED', 'Wiki correction target changed; reload its current revision');
