@@ -645,6 +645,23 @@ test('a narrowed source with only paragraph support cannot promise the archived 
   const pending = await v.projectImpact({ action: 'list' });
   assert.ok(pending.action === 'list' && pending.watches[0]!.changed);
   assert.equal(pending.watches[0]!.ready, false);
+  const { id: group, version } = pending.groups[0]!;
+  const prepared = await v.projectImpact({ action: 'prepare', id: group, version, confirm: true });
+  assert.ok(prepared.action === 'prepare' && prepared.plan);
+  assert.ok(prepared.plan.pages.some((p) => p.key === 'source:' + from && p.evidenceIds.includes(from)));
+  const preview = await v.wikiPreview(prepared.plan);
+  assert.deepEqual(preview.pages.find((p) => p.key === 'source:' + from)!.after.projectReview?.sources, [
+    { id: from },
+  ]);
+  await v.wikiApply(prepared.plan);
+  const ready = await v.projectImpact({ action: 'list' });
+  assert.ok(ready.action === 'list' && ready.watches[0]!.ready);
+  const w = ready.watches[0]!;
+  const refreshed = await v.projectImpact({ action: 'refresh', id: w.id, version: w.version, confirm: true });
+  assert.ok(
+    refreshed.action === 'refresh' && refreshed.answer.citations[0]?.evidence.includes((await v.get(from)).path)
+  );
+  await v.wikiApply(refreshed.plan);
 });
 
 test('an archived alternative citation has a current replacement in the third version', async (t) => {
@@ -701,6 +718,9 @@ test('a repair cannot claim only a historical source while keeping current linea
   await v.reviewProject(both);
   Object.defineProperty(llm, 'configured', { value: true });
   const key = 'source:' + from;
+  const old = (await v.get(from)).path;
+  const current = (await v.get(to)).path;
+  let body = 'Atlas 4100';
   let id = from;
   llm.wiki = async <T>() =>
     ({
@@ -715,7 +735,7 @@ test('a repair cannot claim only a historical source while keeping current linea
               key,
               title: 'Atlas port',
               summary: 'Current version',
-              body: 'Atlas 4100',
+              body,
               pageType: 'source',
               evidenceIds: [id],
               links: [],
@@ -731,6 +751,11 @@ test('a repair cannot claim only a historical source while keeping current linea
   assert.equal(failed.semantic, 'failed');
   assert.equal(failed.plans.length, 0);
   id = to;
+  body = 'Atlas 4100 [old](../../' + old + ')';
+  const misleading = await v.wikiLint({ semantic: true });
+  assert.equal(misleading.semantic, 'failed');
+  assert.equal(misleading.plans.length, 0);
+  body = 'Atlas 4100 [current](../../' + current + ') and `[example](../../' + old + ')`';
   const repaired = await v.wikiLint({ semantic: true });
   assert.equal(repaired.semantic, 'available');
   await v.wikiApply(repaired.plans[0]);

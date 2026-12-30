@@ -655,7 +655,8 @@ export class WikiEngine {
     const evidence = unique(observed.flatMap((page) => page.meta.evidence)).sort();
     const bounded = { ...draft, evidenceIds: unique(observed.flatMap((page) => page.meta.evidence.map((path) => state.documents.get(path)!.meta.id))), conditions: unique([...draft.conditions, ...observed.flatMap((page) => page.meta.conditions)]), uncertainty: unique([...draft.uncertainty, ...observed.flatMap((page) => page.meta.uncertainty)]) };
     if (observed.length > 100 || !wikiPageDraftSchema.safeParse(bounded).success) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Wiki answer and inherited provenance exceed the filing budget');
-    const rendered = renderPage(draft, wikiPagePath(draft.key), evidence, state, []);
+    const visible = new Set(observed.flatMap(page => readingSources(page, state.history).evidence));
+    const rendered = renderPage(draft, wikiPagePath(draft.key), evidence, state, [], visible);
     if (rendered.length > Math.min(100_000, state.config.limits.maxContentCharacters)) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Wiki answer and filing metadata exceed the content limit');
   }
 
@@ -1007,7 +1008,7 @@ export class WikiEngine {
         if (page.pageType !== 'source') return page;
         const original = state.evidence.get(sourcePageEvidence(page.key) ?? '');
         const old = state.eligible.get(page.key);
-        if (!original || !old || !state.history?.get(old.meta.id)?.has(original.path)) return page;
+        if (!original || !old || sourceIds.includes(original.meta.id) || !state.history?.get(old.meta.id)?.has(original.path)) return page;
         return { ...page, evidenceIds: page.evidenceIds.filter(id => id !== original.meta.id) };
       });
     }
@@ -1120,7 +1121,19 @@ export class WikiEngine {
     // a previous conflict. Compilation and automatically carried dependents keep it.
     const resolved = new Set(plan.kind === 'repair' ? plan.pages.filter(page => page.status === 'active').map(page => page.key) : []);
     const sources = plan.sourceIds.map((id) => required(state.evidence.get(id), 'Wiki source is unavailable'));
-    const availableEvidence = new Set([...sources.map((source) => source.meta.id), ...consulted.flatMap((page) => readingSources(page, state.history).evidence.map((path) => state.documents.get(path)?.meta.id))]);
+    // A page may support the current checkout only via a paragraph from
+    // another version. Explicitly compiling the matching full file lets a
+    // reviewer replace that paragraph decision, even if the text is the same.
+    const replacements = new Set<string>();
+    const reference = (item: Evidence) => stable([item.meta.sourceUri, item.meta.scope, item.meta.sensitivity]);
+    if (plan.kind === 'compile' && state.project) for (const source of sources) {
+      const uri = source.meta.sourceUri;
+      if (!uri?.startsWith('git+file:')) continue;
+      if (sourceBody(source) !== await state.project.text(uri)) projectError();
+      replacements.add(reference(source));
+    }
+    const visible = new Set([...sources.map(item => item.path),
+      ...consulted.flatMap(page => readingSources(page, state.history).evidence)]);
     const timestamp = nowIso();
     const pages = plan.pages.map((draft): Page => {
       if (draft.key.startsWith('legacy:')) fail('Legacy atomic pages must be changed through the existing memory review workflow');
@@ -1133,7 +1146,7 @@ export class WikiEngine {
         ? [old, ...Object.keys(old.meta.dependencies).map(key => required(state.eligible.get(key),'Previous dependency unavailable'))]
         : unique([...consulted, ...(old ? [old] : [])]);
       const declared = draft.evidenceIds.map((id) => required(state.evidence.get(id), 'Wiki draft evidence is unavailable'));
-      if (draft.evidenceIds.some((id) => !availableEvidence.has(id))) fail('Wiki draft cites evidence outside its input context');
+      if (declared.some(item => !visible.has(item.path))) fail('Wiki draft cites evidence outside its input context');
       if (!declared.length) fail('Every Wiki page requires immutable evidence');
       // Conservatively retain every source and restriction observed by this model invocation.
       const evidencePaths = unique([...declared.map((item) => item.path), ...sources.map((item) => item.path), ...context.flatMap((item) => item.meta.evidence)]).sort();
@@ -1162,7 +1175,7 @@ export class WikiEngine {
       const conditions = unique([...draft.conditions, ...context.flatMap((item) => item.meta.conditions), ...(plan.merge?.conditions ?? []), ...imported.flatMap(item => item.conditions)]);
       const uncertainty = unique([...draft.uncertainty, ...context.flatMap((item) => item.meta.uncertainty), ...(plan.merge?.uncertainty ?? []), ...imported.flatMap(item => item.uncertainty)]);
       const path = wikiPagePath(draft.key);
-      const body = renderPage(draft, path, evidencePaths, state, plan.pages);
+      const body = renderPage(draft, path, evidencePaths, state, plan.pages, visible);
       const page: Page = { path, body, meta: {
         ...(old?.meta.projectReview && { projectReview: old.meta.projectReview }),
         id: wikiPageId(draft.key), type: 'wiki-page', key: draft.key, pageType: draft.pageType, title: draft.title, summary: draft.summary,
@@ -1199,22 +1212,32 @@ export class WikiEngine {
     }
     for (const page of pages) {
       const draft = plan.pages.find((item) => item.key === page.meta.key)!;
-      page.body = renderPage({ ...draft, links: page.meta.links }, page.path, page.meta.evidence, state, plan.pages);
+      page.body = renderPage({ ...draft, links: page.meta.links }, page.path, page.meta.evidence, state, plan.pages, visible);
       const old = state.pages.get(page.meta.key);
       const review = old?.meta.projectReview;
       const inheritedHistory = page.meta.evidence.some(path => history.has(path));
-      if ((review || inheritedHistory) && state.project && !review?.historical && (!old || contentIdentity(old) !== contentIdentity(page))) {
+      const restoring = !!old && plan.kind === 'compile' &&
+        sources.some(s => state.history?.get(old.meta.id)?.has(s.path) && draft.evidenceIds.includes(s.meta.id));
+      if ((review || inheritedHistory) && state.project && !review?.historical && (!old || restoring || contentIdentity(old) !== contentIdentity(page))) {
         // Retain the full lineage. A new claim needs an exact current text for
         // each distinct Git file. It never inherits a paragraph or either-version exception.
-        const sources = [];
+        const current: { id: string }[] = [];
+        const stale = new Set<string>();
         for (const path of page.meta.evidence) {
           const item = state.documents.get(path);
           if (!item || !String(item.meta.sourceUri).startsWith('git+file:')) continue;
           const evidence = state.evidence.get(String(item.meta.id)) ?? projectError();
-          if (await state.project.text(evidence.meta.sourceUri!) === sourceBody(evidence)) sources.push({ id: evidence.meta.id });
-          else if (!history.has(path)) projectError();
+          if (await state.project.text(evidence.meta.sourceUri!) === sourceBody(evidence)) current.push({ id: evidence.meta.id });
+          else {
+            if (!history.has(path) && !replacements.has(reference(evidence))) projectError();
+            stale.add(path);
+          }
         }
-        page.meta.projectReview = { projectId: state.project.projectId, historical: false, commit: state.project.commit, sources };
+        // Old citations can remain in provenance, but a link in edited
+        // Markdown must still be supported by the resulting review.
+        if (stale.size && wikiLocalLinks(draft.body).some(link =>
+          stale.has(posix.normalize(posix.join(posix.dirname(page.path), link))))) projectError();
+        page.meta.projectReview = { projectId: state.project.projectId, historical: false, commit: state.project.commit, sources: current };
         const byPath = new Map(page.meta.evidence.map(path => [path, state.evidence.get(String(state.documents.get(path)!.meta.id))!]));
         if ((await checkReferences(page.meta, byPath, state.project))?.status !== 'current') projectError();
       }
@@ -1356,10 +1379,10 @@ function missingReturnedEvidence(page: Page, linked: Page, documents: Map<string
     String(documents.get(path)?.meta.sourceUri).startsWith('urn:memobranch:wiki-return:'));
 }
 
-function renderPage(draft: WikiPageDraft, path: string, evidence: string[], state: State, drafts: WikiPageDraft[]): string {
+function renderPage(draft: WikiPageDraft, path: string, evidence: string[], state: State, drafts: WikiPageDraft[], visible: Set<string>): string {
   if (draft.body.includes(generatedLinksMarker)) fail('Wiki draft contains a reserved generated-content marker');
   // Model-provided relative Markdown links must resolve to the actual bounded plan context.
-  const allowed = new Set(evidence);
+  const allowed = new Set(evidence.filter(path => visible.has(path)));
   for (const key of draft.links) {
     const target = drafts.some((item) => item.key === key) ? wikiPagePath(key) : state.eligible.get(key)?.path;
     if (target) allowed.add(target);
