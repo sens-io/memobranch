@@ -404,7 +404,7 @@ export class MemoryVault {
       if (m.type !== 'memory' || !['active','conflicted'].includes(m.status) || m.scope !== candidate.scope ||
           m.kind !== candidate.kind || normalizeKey(m.key) !== normalizeKey(candidate.key)) continue;
       if (current) {
-        const previous = await project(m.evidence);
+        const previous = m.projectReview?.projectId ?? await project(m.evidence);
         if (previous && current !== previous) continue;
       }
       matching.push(page as MarkdownDocument<MemoryMeta>);
@@ -1213,8 +1213,13 @@ export class MemoryVault {
         other.meta.id !== candidate.meta.id && other.meta.status === 'pending' &&
         other.meta.scope === candidate.meta.scope && other.meta.kind === candidate.meta.kind &&
         normalizeKey(other.meta.key) === normalizeKey(candidate.meta.key));
-      if (remaining.length === 0) {
-        for (const memory of memories) {
+      const affected = await this.matchingMemories(candidate.meta, memories);
+      const stillPending = new Set<string>();
+      for (const other of remaining) {
+        for (const page of await this.matchingMemories(other.meta, affected)) stillPending.add(page.meta.id);
+      }
+      for (const memory of affected) {
+        if (!stillPending.has(memory.meta.id)) {
           memory.meta.status = 'active';
           memory.meta.updatedAt = candidate.meta.updatedAt;
           memory.meta.validatedAt = candidate.meta.updatedAt;

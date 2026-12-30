@@ -393,4 +393,26 @@ test('upgrading a legacy import to a bound project preserves source-specific app
   assert.match((await vault.recall('Atlas')).text,/4200/);
   await git('switch','-q','main');
   assert.match((await vault.recall('Atlas')).text,/4100/);
+  await rename(source,source + '-legacy');
+  await mkdir(source);
+  await git('init','-q','-b','main');
+  const head = await commit('guide.md',fact(4100));
+  await vault.reviewProject({action:'approve',candidate:(await propose(4100)).id,commit:head,confirm:true});
+  assert.match((await vault.recall('Atlas')).text,/4100/);
+});
+
+test('rejecting a conflict restores only that project despite identically named pending work', async t => {
+  const { vault, git, source, commit, fact, propose } = await projectFixture(t);
+  const memory = await vault.approve((await propose(4100)).id);
+  const other = await propose(4300);
+  await vault.consolidate();
+  assert.equal((await vault.get(memory.memoryId)).meta.status, 'conflicted');
+  await rename(source,source + '-a');
+  await mkdir(source);
+  await git('init','-q','-b','main');
+  await commit('guide.md',fact(4400));
+  const another = await propose(4400);
+  await vault.reject(other.id, 'Original is correct');
+  assert.equal((await vault.get(memory.memoryId)).meta.status,'active');
+  assert.equal((await vault.get(another.id)).meta.status,'pending');
 });
