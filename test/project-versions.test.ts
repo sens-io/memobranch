@@ -879,6 +879,7 @@ test('current evidence links keep Markdown labels, suffixes, quoted examples and
     '[keep](../../evidence/keep.md) [foreign](https://example.org/evidence/a.md)',
     '[ambiguous](../../evidence/c.md)',
     '[unused]: ' + old,
+    '[parentheses](../../(older)/../evidence/a.md#part)',
   ];
   const expected = [...sample];
   expected[0] = sample[0]!.replace(old, current);
@@ -886,7 +887,30 @@ test('current evidence links keep Markdown labels, suffixes, quoted examples and
   expected[2] = sample[2]!.replace('%61.md', 'b.md');
   expected[3] = sample[3]!.replace('../..&#47;evidence/a.md', current);
   expected[7] = '[ambiguous](#)';
+  expected[9] = '[parentheses](' + current + '#part)';
   assert.equal(project(sample.join('\n\n')), expected.join('\n\n'));
+  for (const leading of [
+    'Atlas [dev]: ',
+    'Atlas [dev]: prefix',
+    '![dev]: ',
+    '`[dev]:` ',
+    'Atlas [dev]: **',
+    '[tag]: [not a reference]: ',
+  ]) {
+    const body = leading + '[指南](' + old + '?i[0]=1#name)';
+    assert.equal(project(body), body.replace(old, current));
+  }
+  for (const make of [
+    (p: string) => '[@dev]: [Actual](' + p + ') [other](' + p + '#port)',
+    (p: string) => '[Guide][ref]\n\n[ref]: <' + p + '> "中文标题"',
+    (p: string) => '> [guide](\n>   <' + p + '#port>)',
+    (p: string) => '([again](' + p + ')) or [' + old + '](' + p + ')',
+    (p: string) => '`code`: ![diagram](' + p + ' "a [caption]: title")',
+    (p: string) => '`[code](' + old + ')`, [a](' + p + ' "title")',
+    (p: string) => 'Read [A](' + p + ') with the reference [B][tag]\n\n[tag]: <' + p + '>',
+    (p: string) => '1. [样例](' + p + '#示范) and [b](<' + p + '?q=one(2)>)',
+  ])
+    assert.equal(project(make(old)), make(current));
   for (const suffix of ['&#35;port', '&#63;a=b', '&#x23;sec', '&quest;text', '&num;case', '\\#port', '\\?a=1']) {
     const body = '[example](' + old + suffix + ')';
     assert.equal(project(body), body.replace(old, current), suffix);
@@ -955,7 +979,7 @@ test('system link targets cannot supply a required fact or create a forbidden po
     url = '../../' + first.path;
   const original = llm.wiki;
   const body =
-    'Atlas [visible label](' +
+    'Atlas [dev]: [visible label](' +
     url +
     ') and ![image][note]\n\n[note]: <' +
     url +

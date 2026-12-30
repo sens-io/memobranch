@@ -84,11 +84,10 @@ export function rewriteWikiLinks(
   const marker = 'mb-' + sha256(markdown).slice(0, 18) + '-';
   // Keep the raw query/fragment text, including escaped or encoded separators.
   // The parser has already decoded character references in node.destination.
-  const candidate = /(\](?:\(|:)[ \t\r\n>]*<?)([^\s)>]+)/g;
-  const marked = markdown.replace(
-    candidate,
-    (_match, before: string, path: string, i: number) => before + marker + i + '/' + path
-  );
+  // Mark only the opener. An ordinary inline "[dev]: " can immediately
+  // precede another link and must never consume that link's destination.
+  const opener = /\](?:\(|:)[ \t\r\n>]*<?/g;
+  const marked = markdown.replace(opener, (before: string, i: number) => before + marker + (i + before.length) + '/');
   const probe = parser.parse(marked).walker();
   const edits = new Map<number, string>();
   while ((event = probe.next())) {
@@ -100,17 +99,36 @@ export function rewriteWikiLinks(
     const replacement = target(rest.slice(split + 1));
     if (replacement) edits.set(Number(rest.slice(0, split)), replacement.path);
   }
-  const output = markdown.replace(candidate, (match: string, before: string, raw: string, offset: number) => {
-    const path = edits.get(offset);
-    if (!path) return match;
-    const parts = /&#(x[\da-f]{1,6}|\d{1,7});|&(?:num|quest);|\\?[?#]/gi;
-    for (const token of raw.matchAll(parts)) {
-      const n = token[1];
+  let output = '',
+    cursor = 0;
+  for (const [start, path] of [...edits].sort(([a], [b]) => a - b)) {
+    // The original may use backslash escapes, balanced parentheses or
+    // character references. Preserve the suffix exactly as the author wrote it.
+    const parts = /&#(x[\da-f]{1,6}|\d{1,7});|&(?:num|quest);|\\[^\r\n]|[\s)>?#(]/gi;
+    parts.lastIndex = start;
+    let end = markdown.length,
+      depth = 0,
+      part;
+    while ((part = parts.exec(markdown))) {
+      const n = part[1],
+        raw = part[0];
       if (n && ![35, 63].includes(Number(n[0]!.toLowerCase() === 'x' ? '0' + n : n))) continue;
-      return before + path + raw.slice(token.index);
+      if (raw.startsWith('\\') && raw !== '\\?' && raw !== '\\#') continue;
+      if (raw === '(') {
+        depth++;
+        continue;
+      }
+      if (raw === ')' && depth > 0) {
+        depth--;
+        continue;
+      }
+      end = part.index;
+      break;
     }
-    return before + path;
-  });
+    output += markdown.slice(cursor, start) + path;
+    cursor = end;
+  }
+  output += markdown.slice(cursor);
   if (new XmlRenderer().render(expected) !== new XmlRenderer().render(parser.parse(output))) invalid();
   return output;
 }

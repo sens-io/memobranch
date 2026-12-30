@@ -278,7 +278,7 @@ test('a repeated entity key keeps both versions with their own links', async t =
       source.links = ['entity:atlas'];
       result.pages.push({ ...source, key: 'entity:atlas', pageType: 'entity', links: [source.key] });
       const link = '[Atlas](' + wikiPageId('entity:atlas') + '.md#server)';
-      source.body += ' ' + link + ' and `' + link + '`';
+      source.body += ' [dev]: ' + link + ' and `' + link + '`';
     }
     return result as T;
   };
