@@ -24,3 +24,15 @@ See the [changelog](../CHANGELOG.md) for agent workflows, source-only tools and 
 ## 中文速查
 
 维护者在源码目录中更新版本和双语 README、提交并审查后，执行 `npm run release -- --publish` 即可完成验证和发布。不加参数默认只预演。脚本不会自动推送 Git、创建标签或存储凭据；需要 npm 验证时请本人完成。发布结果不确定时先查 npm，禁止盲目重试。
+
+## MCP directories
+
+Keep both versions in `server.json` in sync with the npm version. Its name must match
+`mcpName` in the published package. Validate the manifest with the official MCP
+publisher. After npm integrity verification, authenticate as the GitHub namespace
+owner, publish the manifest and check the exact version in the public Registry.
+
+Glama uses `Dockerfile.glama` from the repository root. Run with stdin attached,
+without a TTY, key, host mount or network. Each new inspection container initializes
+an empty vault as the node user and grants only read access. Use a fresh container
+for each run. The default Dockerfile remains the HTTP deployment.

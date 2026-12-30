@@ -33,7 +33,7 @@ MemoBranch 把长期记忆保存在本地 Markdown Wiki 中，用 Git 记录变�
 安装 Node.js 20+ 和 Git 后，用一条命令启动临时资料库。首次运行会从 npm 下载演示包，无需模型密钥。
 
 ```bash
-npx --yes memobranch@1.1.0 demo
+npx --yes memobranch@1.1.1 demo
 ```
 
 1. 打开终端显示的本机地址，输入同一终端中的令牌。
@@ -58,7 +58,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-如需固定版本，可使用 `npm install -g memobranch@1.1.0`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
+如需固定版本，可使用 `npm install -g memobranch@1.1.1`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
 
 #### 从源码安装（开发用途）
 
@@ -411,7 +411,7 @@ Git 命令默认最多运行 30 秒，可通过 `AMEM_GIT_TIMEOUT_MS` 调整（`
 > 自 npm `1.1.0` 起提供。安装或升级后即可启动：
 
 ```bash
-npm install -g memobranch@1.1.0
+npm install -g memobranch@1.1.1
 memobranch web --root /absolute/path/to/memory-vault --port 0
 ```
 
@@ -432,6 +432,8 @@ memobranch web --root /absolute/path/to/memory-vault --port 0
 证据与候选正文在上述 HTTP 字节预算内遵循核心配置的字符上限。管理界面的读取与同步计划生成持有跨进程 vault 锁，等待正在执行的写入结束后再展示结果；持久化任务在模型调用期间释放锁，保存结果前重新校验。等待有时间上限且可取消，较长的同步计划请求可能暂时阻塞写入。未恢复事务会阻止内容读取，但会话连接和健康诊断仍可用于执行恢复。
 
 ## 🔌 MCP 接入
+
+从 1.1.1 起，Registry 客户端可以通过 npm 包的 `mcp` 子命令启动标准输入输出服务。将 `AMEM_VAULT` 设为已初始化资料库的绝对路径，将 `AMEM_TENANT_ID` 设为该库的 `tenantId`。默认权限为只读。
 
 执行 `npm install -g memobranch` 后，把以下配置加入支持 MCP 的 Agent 工具。请先初始化 vault（见快速开始），将其路径替换为实际绝对路径，并将 `agent-memory.json` 中的 `tenantId` 填入 `AMEM_TENANT_ID`：
 

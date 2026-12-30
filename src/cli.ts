@@ -43,6 +43,13 @@ async function main(): Promise<void> {
     print({ version: VERSION });
     return;
   }
+  if (parsed.command === 'mcp') {
+    if (process.argv.length !== 3) throw new Error('mcp accepts no arguments. Set AMEM_VAULT to the initialized vault path.');
+    // The standalone server reads argv[2] as a vault path.
+    process.argv.splice(2, 1);
+    await import('./mcp.js');
+    return;
+  }
   if (parsed.command === 'demo') {
     if (parsed.positionals.length || [...parsed.flags.keys()].some(key => key !== 'port')) throw new Error('Demo accepts only --port');
     let stop!: () => void;
@@ -883,6 +890,7 @@ function help(): string {
   return `MemoBranch ${VERSION}
 
 Usage:
+  amem mcp  (stdio, uses AMEM_VAULT)
   amem init [path] [--name NAME]
   amem config [migrate] | policy | version
   amem setup [preview|apply|verify|remove] [--client claude-code|cursor|openclaw|codex] [--config PATH] --root VAULT
