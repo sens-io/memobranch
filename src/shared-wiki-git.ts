@@ -110,7 +110,7 @@ export async function readGitSharedWiki(callerRoot: string, callerVaultId: strin
         let resourceFailure: unknown, polling: Promise<void> | undefined;
         const monitor = setInterval(() => {
           if (polling) return;
-          polling = diskBytes(slot).then(bytes => { if (bytes > maximum) tooLarge(); }).catch(error => { resourceFailure ??= error; stop.abort(); }).finally(() => { polling = undefined; });
+          polling = diskBytes(slot, git.gitDir).then(bytes => { if (bytes > maximum) tooLarge(); }).catch(error => { resourceFailure ??= error; stop.abort(); }).finally(() => { polling = undefined; });
         }, 100); monitor.unref();
         try {
           await run(['fetch', '--force', '--no-tags', '--no-recurse-submodules', '--no-auto-gc', '--no-write-commit-graph', '--', binding.remote,
@@ -220,7 +220,7 @@ async function managedFiles(root: string): Promise<string[]> {
 async function ensureManagedParents(root: string, path: string) {
   let current = root; for (const part of dirname(path).split('/')) { if (part === '.') continue; current = join(current, part); await createDirectory(current); }
 }
-async function diskBytes(root: string): Promise<number> {
+async function diskBytes(root: string, fetchingGitDir?: string): Promise<number> {
   let bytes = 0, entries = 0;
   const walk = async (path: string, depth: number) => {
     throwIfCancelled(); if (++entries > 50_000 || depth > 40) tooLarge();
@@ -230,7 +230,16 @@ async function diskBytes(root: string): Promise<number> {
       let children; try { children = await readdir(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
       for (const entry of children) await walk(join(path, entry), depth + 1);
     }
-    else if (meta.isFile() && meta.nlink === 1) bytes += meta.size; else invalid();
+    else {
+      if (!meta.isFile()) invalid();
+      // Git publishes a loose object by linking tmp_obj_* to its final name
+      // before unlinking the temporary file. Only the live quota poll can see
+      // that pair. Both full scans around fetch still require a single link.
+      if (meta.nlink !== 1 && !(fetchingGitDir && meta.nlink === 2 &&
+          /^objects\/[a-f0-9]{2}\/(?:tmp_obj_[A-Za-z0-9]+|[a-f0-9]{38}|[a-f0-9]{62})$/.test(
+            relative(fetchingGitDir, path).split(sep).join('/')))) invalid();
+      bytes += meta.size;
+    }
   };
   await walk(root, 0); return bytes;
 }
