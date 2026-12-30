@@ -112,7 +112,7 @@ amem doctor --root ~/my-agent-memory --json
 
 | 我想做什么 | 相关指南 |
 | --- | --- |
-| 继续项目（开发分支） | [核对 Git 版本](docs/project-memory.md) · [跨 Agent 任务交接](docs/handoff.md) · [记忆回归测试](docs/project-checks.md) · [维护待办与常用问题](docs/project-inbox.md) · [分层读取与接入检查](docs/context-layers.md) · [多页 Wiki 交换](docs/wiki-bundle.md#中文操作说明) |
+| 继续项目 | [核对 Git 版本](docs/project-memory.md) · [跨 Agent 任务交接](docs/handoff.md) · [记忆回归测试](docs/project-checks.md) · [维护待办与常用问题](docs/project-inbox.md) · [分层读取与接入检查](docs/context-layers.md) · [多页 Wiki 交换](docs/wiki-bundle.md#中文操作说明) |
 | 接入 Agent | [客户端配置与可选自动记忆](docs/integrations.md) · [审核与纠正](docs/memory-adoption.md) · [Python 适配器（源码）](https://github.com/sens-io/memobranch/tree/main/python) |
 | 改进召回 | [上下文预算与来源版本](docs/knowledge-workflows.md) · [反馈与排序](docs/adaptive-recall.md) · [回放召回决策](docs/recall-debug.md) |
 | 导入资料 | [目录与 Git 同步](docs/source-sync.md) · [公开网页](docs/public-web-import.md) · [PDF](docs/pdf-import.md) · [可选 OCR](docs/local-pdf-processing_CN.md) · [Obsidian 与聊天迁移](docs/note-exchange.md) |
@@ -396,7 +396,7 @@ Git 安装会通过 `prepare` 构建 TypeScript。pnpm 10 及更新版本需要�
 | `maintain` | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |
 | `sync` | `memory_remote_status`, `memory_remote_sync` |
 
-本开发分支为插件和 MCP 服务增加了 `memory_expand` 和[私有任务交接](docs/handoff.md)。先绑定 Git 项目，由宿主配置相同的密钥，发送方和接收方都需要读取项目内部资料的权限。使用 `memory_handoff` 查看任务列表，选定任务后再恢复。保存和撤回交接还需要写权限。
+从 1.2.0 起，插件和 MCP 服务支持 `memory_expand` 和[私有任务交接](docs/handoff.md)。先绑定 Git 项目，由宿主配置相同的密钥，发送方和接收方都需要读取项目内部资料的权限。使用 `memory_handoff` 查看任务列表，选定任务后再恢复。保存和撤回交接还需要写权限。
 
 所有工具都通过官方 `defineTool` API 声明类型化参数和规范输出。`write`、`review`、`maintain`、`sync` 可以单独授予：操作所需的内部读取使用对应权限，但不会因此开放 `memory_get` 或 `memory_search`。作用域、敏感等级与 tenant 检查保持有效。启用维护自动同步时还需授予 `sync`。
 
@@ -471,7 +471,7 @@ MCP 客户端必须能从 `PATH` 找到 Node.js、Git 和 `memobranch-mcp`。桌
 | --- | --- |
 | 写入 | `memory_capture`, `memory_propose` |
 | 检索 | `memory_recall`, `memory_search`, `memory_context`, `memory_expand`, `memory_get` |
-| 项目交接（开发分支） | [`memory_handoff`](docs/handoff.md) |
+| 项目交接 | [`memory_handoff`](docs/handoff.md) |
 | 经验复核 | [`memory_experience_prepare` 和 `memory_experience_inspect`](docs/validated-experience_CN.md) |
 | 审核 | `memory_consolidate`, `memory_review`, `memory_forget`, `memory_erase` |
 | 运维 | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |

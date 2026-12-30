@@ -112,7 +112,7 @@ amem doctor --root ~/my-agent-memory --json
 
 | Goal | Guides |
 | --- | --- |
-| Continue a project (source branch) | [Check Git references](docs/project-memory.md) · [Private task handoffs](docs/handoff.md) · [Memory checks](docs/project-checks.md) · [Maintenance and saved questions](docs/project-inbox.md) · [Context levels and client checks](docs/context-layers.md) · [Exchange selected Wiki pages](docs/wiki-bundle.md) |
+| Continue a project | [Check Git references](docs/project-memory.md) · [Private task handoffs](docs/handoff.md) · [Memory checks](docs/project-checks.md) · [Maintenance and saved questions](docs/project-inbox.md) · [Context levels and client checks](docs/context-layers.md) · [Exchange selected Wiki pages](docs/wiki-bundle.md) |
 | Connect an agent | [Client setup and optional hooks](docs/integrations.md) · [Review and correction](docs/memory-adoption.md) · [Python adapter (source)](https://github.com/sens-io/memobranch/tree/main/python) |
 | Tune recall | [Context budgets and source history](docs/knowledge-workflows.md) · [Feedback and ranking](docs/adaptive-recall.md) · [Replay a recall decision](docs/recall-debug.md) |
 | Import sources | [Directory and Git sync](docs/source-sync.md) · [Public web](docs/public-web-import.md) · [PDF](docs/pdf-import.md) · [Optional OCR](docs/local-pdf-processing.md) · [Obsidian and chat migration](docs/note-exchange.md) |
@@ -396,7 +396,7 @@ The plugin limits model-visible tools according to `AMEM_PERMISSIONS`, while `Me
 | `maintain` | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |
 | `sync` | `memory_remote_status`, `memory_remote_sync` |
 
-The source branch adds `memory_expand` and [private task handoffs](docs/handoff.md) to the plugin and the MCP server. Bind the Git project, configure the same host-managed key and give both actors read access to internal project records. Use `memory_handoff` to list and resume a selected task. Saving or withdrawing a task also requires write permission.
+Starting with 1.2.0, the plugin and the MCP server support `memory_expand` and [private task handoffs](docs/handoff.md). Bind the Git project, configure the same host-managed key and give both actors read access to internal project records. Use `memory_handoff` to list and resume a selected task. Saving or withdrawing a task also requires write permission.
 
 All tools declare typed arguments and standardized output through the official `defineTool` API. `write`, `review`, `maintain`, and `sync` can each be granted independently: internal reads needed by an operation use that operation's authority without exposing `memory_get` or `memory_search`. Scope, sensitivity, and tenant checks remain in force. Automatic synchronization during maintenance additionally requires `sync`.
 
@@ -471,7 +471,7 @@ For a source installation, keep the same `env` settings and use `"command": "nod
 | --- | --- |
 | Writing | `memory_capture`, `memory_propose` |
 | Retrieval | `memory_recall`, `memory_search`, `memory_context`, `memory_expand`, `memory_get` |
-| Project tasks (source branch) | [`memory_handoff`](docs/handoff.md) |
+| Project tasks | [`memory_handoff`](docs/handoff.md) |
 | Reviewed experience | [`memory_experience_prepare` and `memory_experience_inspect`](docs/validated-experience.md#attach-a-code-review) |
 | Review | `memory_consolidate`, `memory_review`, `memory_forget`, `memory_erase` |
 | Operations | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |
