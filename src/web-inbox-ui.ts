@@ -54,6 +54,10 @@ async function inbox(){
   }
   if(g.latest)links.append(button('当前资料 '+g.latest,()=>openDocument(g.latest)));
   else row.append(el('p','muted','缺少当前版本的证据。请核对文件位置或同步已提交的资料，再刷新列表。'));
+  if(g.additional.length){
+   row.append(el('p','muted','草稿会同时核对以下文件的完整版本：'+g.additional.map(e=>e.path).join('、')));
+   for(const item of g.additional)links.append(button(item.path+' · '+item.evidenceId,()=>openDocument(item.evidenceId)));
+  }
   if(g.status==='open'){
    if(writable&&g.latest)controls.append(run('生成 Wiki 草稿',g,'prepare',target));
    if(preferences&&g.latest)controls.append(run('加入编译队列',g,'enqueue',target));

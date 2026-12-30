@@ -635,3 +635,146 @@ test('historical source A cannot be replaced by new material on source B inherit
   await vault.wikiApply(draft.plan);
   assert.equal((await list(vault)).watches[0]?.ready, false);
 });
+
+test('combined current sources let maintenance prepare and enqueue two changed paragraph references', async (t) => {
+  const { vault: v, sync, commit, fact, vaultHead, llm } = await projectFixture(t);
+  const first = await commit('extra.md', 'Atlas on localhost.');
+  const ids = (await sync()).entries.map((e) => e.evidenceId!);
+  assert.equal(ids.length, 2);
+  await v.wikiIngest({ evidenceIds: ids, apply: true });
+  for (const s of ids)
+    await v.reviewProject({
+      action: 'review',
+      id: wikiPageId('source:' + s),
+      revision: 1,
+      commit: first,
+      sources: ids.map((id) => ({ id, paragraph: 1 })),
+      confirm: true,
+    });
+  const { plan } = await v.wikiFile(await v.wikiQuery('Atlas port?'), { title: 'Atlas answer', apply: true });
+  await v.projectImpact({ action: 'watch', pageId: wikiPageId(plan.query!.key), revision: 1, confirm: true });
+  await commit('guide.md', fact(4100) + '\n\nUpdated guide.');
+  await commit('extra.md', 'Atlas on localhost.\n\nUpdated host.');
+  const current = (await sync()).entries.map((e) => e.evidenceId!);
+  const list = await v.projectImpact({ action: 'list' });
+  assert.ok(list.action === 'list' && list.groups.length === 2);
+  const before = await vaultHead();
+  const [a, b] = list.groups;
+  assert.deepEqual(a!.additional, [{ path: b!.path, evidenceId: b!.latest }]);
+  const prepared = await v.projectImpact({ action: 'prepare', id: a!.id, version: a!.version, confirm: true });
+  assert.ok(prepared.action === 'prepare' && prepared.plan);
+  assert.deepEqual(prepared.plan.sourceIds.slice().sort(), current.slice().sort());
+  const queue = await v.projectImpact({ action: 'enqueue', id: b!.id, version: b!.version, confirm: true });
+  assert.ok(queue.action === 'enqueue');
+  const same = await v.projectImpact({ action: 'enqueue', id: a!.id, version: a!.version, confirm: true });
+  assert.ok(same.action === 'enqueue' && same.job.id === queue.job.id);
+  assert.equal((await v.wikiRunJob({ id: queue.job.id }))?.status, 'ready');
+  const review = await v.wikiReviewJob(queue.job.id);
+  assert.deepEqual(review.plan.sourceIds.slice().sort(), current.slice().sort());
+  assert.equal(await vaultHead(), before);
+  await v.wikiApply(prepared.plan);
+  const ready = await v.projectImpact({ action: 'list' });
+  assert.ok(ready.action === 'list' && ready.watches[0]!.ready);
+  const w = ready.watches[0]!;
+  const original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], args: object) => {
+    const r = await original<any>(op, args);
+    if (op === 'query') r.citations = current.map((id) => 'source:' + id);
+    return r as T;
+  };
+  const refresh = await v.projectImpact({ action: 'refresh', id: w.id, version: w.version, confirm: true });
+  assert.ok(refresh.action === 'refresh');
+  await v.wikiApply(refresh.plan);
+  const after = await v.projectImpact({ action: 'list' });
+  assert.ok(after.action === 'list' && !after.watches[0]!.changed);
+});
+
+test('an unrelated paragraph approval cannot block a single maintenance source or silently broaden the request', async (t) => {
+  const { vault: v, commit, fact, initial, capture } = await projectFixture(t);
+  const id = String((await capture()).meta.id);
+  await v.wikiIngest({ evidenceIds: [id], apply: true });
+  const old = await v.capture({
+    content: 'Unrelated old information',
+    scope: 'project',
+    sensitivity: 'internal',
+    sourceUri: 'https://example.invalid/doc',
+    extract: false,
+  });
+  await v.wikiIngest({ evidenceIds: [old.evidenceId], apply: true });
+  // Retain the full Git reference on the updated external summary only.
+  await v.reviewProject({
+    action: 'review',
+    id: wikiPageId('source:' + id),
+    revision: 1,
+    commit: initial,
+    sources: [{ id, paragraph: 1 }],
+    confirm: true,
+  });
+  await commit('guide.md', fact(4100) + '\n\nDifferent release.');
+  await capture();
+  const newer = await v.capture({
+    content: 'Unrelated new information',
+    scope: 'project',
+    sensitivity: 'internal',
+    sourceUri: 'https://example.invalid/doc',
+    extract: false,
+  });
+  const groups = (await list(v)).groups;
+  const selected = groups.find((g) => g.latest === newer.evidenceId)!;
+  assert.deepEqual(selected.additional, []);
+  const request = { action: 'prepare', ...handle(selected), confirm: true };
+  const proposal = await v.projectImpact(request);
+  assert.ok(proposal.action === 'prepare' && proposal.plan);
+  assert.deepEqual(proposal.plan.sourceIds, [newer.evidenceId]);
+  await v.wikiPreview(proposal.plan);
+  await v.wikiApply(proposal.plan);
+  assert.match((await v.recall('Unrelated')).text, /Unrelated new/);
+});
+
+test('a subscription for a separate document can refresh without borrowing a partial Git approval', async (t) => {
+  const { vault: v, commit, fact, initial, capture, propose, llm } = await projectFixture(t);
+  const old = await v.capture({
+    content: 'Atlas outdated schedule',
+    scope: 'project',
+    sensitivity: 'internal',
+    sourceUri: 'https://example.invalid/unrelated',
+    extract: false,
+  });
+  await v.wikiIngest({ evidenceIds: [old.evidenceId], apply: true });
+  const answer = await v.wikiFile(await v.wikiQuery('Which Atlas schedule?'), { title: 'Atlas week', apply: true });
+  await v.projectImpact({ action: 'watch', pageId: wikiPageId(answer.plan.query!.key), revision: 1, confirm: true });
+  const id = (await v.approve((await propose(4100)).id)).memoryId;
+  const from = String((await capture()).meta.id);
+  await v.reviewProject({
+    action: 'review',
+    id,
+    revision: 1,
+    commit: initial,
+    sources: [{ id: from, paragraph: 1 }],
+    confirm: true,
+  });
+  await commit('guide.md', fact(4100) + '\n\nRevised guide.');
+  const newer = await v.capture({
+    content: 'Atlas latest schedule',
+    scope: 'project',
+    sensitivity: 'internal',
+    sourceUri: 'https://example.invalid/unrelated',
+    extract: false,
+  });
+  const item = (await list(v)).groups.find((g) => g.latest === newer.evidenceId)!;
+  const p = await v.projectImpact({ action: 'prepare', ...handle(item), confirm: true });
+  assert.ok(p.action === 'prepare' && p.plan);
+  await v.wikiApply(p.plan);
+  const question = (await list(v)).watches[0]!;
+  assert.ok(question.ready);
+  const original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], args: object) => {
+    if (op === 'query')
+      return { answer: 'Atlas latest schedule', citations: ['source:' + newer.evidenceId], uncertainty: [] } as T;
+    return original<T>(op, args);
+  };
+  const refreshed = await v.projectImpact({ action: 'refresh', ...handle(question), confirm: true });
+  assert.ok(refreshed.action === 'refresh');
+  await v.wikiApply(refreshed.plan);
+  assert.ok(!(await list(v)).watches[0]!.changed);
+});

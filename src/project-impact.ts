@@ -410,12 +410,44 @@ export async function projectImpact(
       const unavailable = prefs.watches
         .filter((w) => !watches.some((view) => view.id === w.id))
         .map((w) => ({ id: w.id, version: hash([w, 'unavailable']) }));
+      // Full texts must be reviewed together when a new claim depends on
+      // multiple changed files still supporting earlier claims by paragraph.
+      const partial = new Set(
+        report.checks.flatMap((c) =>
+          c.status === 'current' ? c.sources.filter((s) => s.match === 'paragraph').map((s) => s.id) : []
+        )
+      );
+      const together = new Map<string, Set<string>>();
+      for (const related of byPage.values()) {
+        const ids = [...related].filter((id) => {
+          const change = changes.get(id)!;
+          return change.latest && [...change.old.keys()].some((key) => partial.has(key));
+        });
+        if (ids.length < 2) continue;
+        for (const id of ids) {
+          const set = together.get(id) ?? new Set<string>();
+          for (const other of ids) if (other !== id) set.add(other);
+          together.set(id, set);
+        }
+      }
       const groups = [...changes.values()]
         .map((group) => {
           const pages = [...group.pages.values()].sort((a, b) => a.id.localeCompare(b.id));
           const sources = [...group.old.keys()].sort(),
             questions = [...group.questions].sort();
-          const version = hash([group.id, sources, group.identity, group.latest?.meta.id ?? null, pages, questions]);
+          const additional = [...(together.get(group.id) ?? [])].sort().map((id) => {
+            const related = changes.get(id)!;
+            return { path: related.path, evidenceId: related.latest!.meta.id };
+          });
+          const version = hash([
+            group.id,
+            sources,
+            group.identity,
+            group.latest?.meta.id ?? null,
+            pages,
+            questions,
+            ...additional,
+          ]);
           const choice = prefs.decisions.find((d) => d.id === group.id && d.version === version);
           const status = !choice
             ? 'open'
@@ -433,6 +465,7 @@ export async function projectImpact(
             until: status === 'deferred' ? choice!.until : null,
             sources,
             latest: group.latest?.meta.id ?? null,
+            additional,
             pages,
             questions,
           };
@@ -514,17 +547,16 @@ export async function projectImpact(
           diff: group.latest ? reviewDiff(sourceBody(old), sourceBody(group.latest)) : null,
         });
       }
+      const evidenceIds = [item.latest, ...item.additional.map((e) => e.evidenceId)]
+        .filter((id): id is string => !!id)
+        .sort();
       if (a.action === 'enqueue') {
         if (!group.latest || item.status !== 'open') stale();
-        const active = await jobs.enqueue(
-          { evidenceIds: [group.latest.meta.id] },
-          { projectId: project.projectId, commit: project.commit }
-        );
+        const active = await jobs.enqueue({ evidenceIds }, { projectId: project.projectId, commit: project.commit });
         return finish({ action: 'enqueue' as const, job: active });
       }
       if (a.action === 'prepare') {
         if (!group.latest || item.status !== 'open') stale();
-        const evidenceIds = [group.latest.meta.id];
         if (!compilation)
           return finish({
             produce: async () => {

@@ -10,6 +10,8 @@ A new document is evidence to inspect. It never approves a fact or replaces an a
 4. Prepare a Wiki draft now or place it in [compilation jobs](wiki-jobs.md) for an explicit start. A checkout change invalidates queued maintenance work. A draft requires separate review. You can [test its effects](project-checks.md) before applying it. Ordinary facts still use their own [version review](project-memory.md).
 5. Defer or dismiss the reviewed change for yourself. A different affected set or new source version needs a fresh decision. Retry restores a deferred or dismissed reminder. These actions do not mark the underlying information current.
 
+When a change affects more than one file that is still supported by individual approved paragraphs, check the additional sources before starting. The Web view and the group's `additional` list show their paths and evidence IDs. Preparing or queuing this group passes the listed current texts together. Identical pending source sets reuse one job. Unrelated partial references cannot support a new claim.
+
 ## Maintain an answer
 
 File and approve a Wiki query or comparison. In its document details choose **订阅此问题**. The list includes the last approved page, question, citation revisions, unresolved issues and conflicts. A pause removes the question from reminders. Resume it or remove the subscription without deleting the page.
@@ -39,5 +41,7 @@ Reading and comparing require read permission. Other operations also require wri
 ## 中文操作
 
 在「版本核对」确认项目后打开「维护待办」。同一来源的变化会列出普通记忆、Wiki 页面和常用问题。对比需要两份已导入证据。Git 只看已提交文件，外部资料只按本机记录时间比较，不会自动拉取。延期、驳回、恢复处理只改变自己的提醒。审核普通记忆仍在「版本核对」中进行。
+
+多个文件共同支持一条记录，且旧版本只有个别段落仍然适用时，待办会列出需要同时核对的最新全文。确认后再生成草稿或加入队列。来源相同的待处理任务只保留一份。无关的旧段落不会作为新结论的依据。
 
 在已批准的问答或比较页里选择「订阅此问题」。依据变化后，先批准新资料对应的知识页，再生成新答案草稿。可在批准前运行「记忆测试」。加入队列、启动编译、批准应用是独立操作。暂停或取消订阅会保留旧答案，撤回后不可再从维护列表读取正文。

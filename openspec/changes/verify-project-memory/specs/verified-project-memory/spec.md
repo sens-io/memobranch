@@ -44,6 +44,10 @@ Source changes SHALL yield grouped, permission-filtered impacts and question mai
 - **WHEN** a changed document supports multiple records or saved questions
 - **THEN** a reviewer can inspect impacts, defer or dismiss that change and explicitly prepare an update without automatic approval
 
+#### Scenario: Recompile multiple changed references
+- **WHEN** several synchronized documents support one answer and the earlier summaries are valid for individual paragraphs only
+- **THEN** the reviewer sees the additional current sources before compiling, immediate and queued drafts use the same source set, matching active jobs are reused and the subscription can be refreshed after separate approval
+
 ### Requirement: Layered context
 A caller SHALL be able to request compact, bounded context and expand references under current authority.
 

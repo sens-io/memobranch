@@ -43,6 +43,7 @@ export interface WikiPort {
 
 interface State {
   ordinaryOnly?: true;
+  maintenance?: true;
   correctionKeys?: string[] | undefined;
   omitFromPrompt?: Set<string>;
   project?: ProjectSnapshot;
@@ -144,7 +145,7 @@ export class WikiEngine {
     const input = checked(z.object({ evidenceIds: z.array(z.string().min(1).max(100)).min(1).max(100).refine((ids) => unique(ids).length === ids.length), apply: z.boolean().optional(), maxPages: maxPagesSchema.optional() }).strict(), options);
     if (input.apply) authorize(this.port.principal, 'review');
     const state = await this.load('write', false, ordinaryOnly ? {} : undefined);
-    if (ordinaryOnly) state.ordinaryOnly = true;
+    if (ordinaryOnly) state.ordinaryOnly = state.maintenance = true;
     state.sourceIds = input.evidenceIds;
     await this.screenProject(state);
     const sources = input.evidenceIds.map((id) => required(state.evidence.get(id), 'Wiki source is unavailable'));
@@ -218,7 +219,7 @@ export class WikiEngine {
       await checkBranch?.();
       const state = await this.load('review', false, plan.ordinaryOnly ? {} : plan.merge?.selection ?? plan.integration?.selection,
         plan.kind === 'repair' ? plan.pages.map(page => page.key) : undefined);
-      if (plan.ordinaryOnly) state.ordinaryOnly = true;
+      if (plan.ordinaryOnly) { state.ordinaryOnly = true; if (plan.kind !== 'exchange') state.maintenance = true; }
       state.sourceIds = plan.sourceIds;
       await this.screenProject(state, project);
       if (state.config.vaultId !== plan.vaultId) fail('Wiki plan belongs to another vault');
@@ -314,7 +315,7 @@ export class WikiEngine {
     if (plan.integration) assertWikiIntegrationPlanSize(plan);
     const state = await this.load('read', false, plan.ordinaryOnly ? {} : plan.merge?.selection ?? plan.integration?.selection,
         plan.kind === 'repair' ? plan.pages.map(page => page.key) : undefined);
-    if (plan.ordinaryOnly) state.ordinaryOnly = true;
+    if (plan.ordinaryOnly) { state.ordinaryOnly = true; if (plan.kind !== 'exchange') state.maintenance = true; }
     state.sourceIds = plan.sourceIds;
     await this.screenProject(state, project);
     await this.verify(plan, 'plan');
@@ -581,7 +582,7 @@ export class WikiEngine {
 
   async query(question: string, options: { maxPages?: number } = {}, maintenance?: { omit: Set<string> }): Promise<WikiQueryResult> {
     const state = await this.load('read', false, maintenance ? {} : undefined);
-    if (maintenance) { state.ordinaryOnly = true; state.omitFromPrompt = maintenance.omit; }
+    if (maintenance) { state.ordinaryOnly = state.maintenance = true; state.omitFromPrompt = maintenance.omit; }
     const normalized = checked(z.string().trim().min(1).max(state.config.limits.maxQueryCharacters), question);
     const input = checked(z.object({ maxPages: maxPagesSchema.optional() }).strict(), options);
     await this.screenProject(state);
@@ -611,7 +612,7 @@ export class WikiEngine {
     const input = checked(z.object({ title: z.string().trim().min(1).max(300).regex(/^[^\r\n]+$/), key: z.string().trim().min(1).max(200).optional(), pageType: z.enum(['query', 'comparison']).default('query'), apply: z.boolean().optional() }).strict(), options);
     if (input.apply) authorize(this.port.principal, 'review');
     const state = await this.load('write', false, result.ordinaryOnly ? {} : undefined);
-    if (result.ordinaryOnly) state.ordinaryOnly = true;
+    if (result.ordinaryOnly) state.ordinaryOnly = state.maintenance = true;
     await this.screenProject(state);
     await this.verify(result, 'query');
     if (result.project?.projectId !== state.project?.projectId || result.project?.commit !== state.project?.commit) projectError();
@@ -924,6 +925,21 @@ export class WikiEngine {
     }
     const changed = new Set(report.checks.filter(c => c.status === 'changed' || c.status === 'missing').map(c => c.id));
     if (state.ordinaryOnly) {
+      // Maintenance approval covers only the displayed source set. Don't
+      // bring a paragraph from another version into a new compilation if
+      // its full replacement is outside that set. Propagate the omission to
+      // dependents before navigation, preview and apply.
+      if (state.maintenance) {
+        const inputs = state.sourceIds.map(id => state.evidence.get(id));
+        const covered = new Set<string>();
+        for (const paths of history.values()) for (const [path, next] of paths) if (next) covered.add(path);
+        for (const check of report.checks) if (check.status === 'current' && check.sources.some(source => {
+          if (source.match !== 'paragraph') return false;
+          const old = state.evidence.get(source.id);
+          return old && !covered.has(old.path) && !inputs.some(next => next && next.meta.sourceUri === old.meta.sourceUri &&
+            next.meta.scope === old.meta.scope && next.meta.sensitivity === old.meta.sensitivity);
+        })) blocked.add(check.id);
+      }
       const old = olderExternalReferences(state.evidence.values());
       if (state.sourceIds.some(id => old.has(state.evidence.get(id)?.path ?? ''))) fail('Maintenance source changed');
       for (const page of state.eligible.values()) if (page.meta.evidence.some(path => old.has(path))) {
@@ -962,6 +978,7 @@ export class WikiEngine {
       const current = await this.load(state.permission, false, state.selection, state.correctionKeys);
       current.sourceIds = state.sourceIds;
       if (state.ordinaryOnly) current.ordinaryOnly = true;
+      if (state.maintenance) current.maintenance = true;
       if (state.screened) await this.screenProject(current, state.project);
       this.assertConfig(current, sha256(stable(state.config)));
       this.assertSnapshot(current, this.snapshot(state));

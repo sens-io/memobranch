@@ -85,7 +85,7 @@ export class WikiJobs {
           if (!['queued', 'running', 'ready'].includes(job.status)) continue;
           const item = await this.owned(job.id);
           if (item.maintenance?.projectId === maintenance.projectId && item.maintenance.commit === maintenance.commit &&
-              item.evidenceIds.length === 1 && item.evidenceIds[0] === parsed.evidenceIds[0] &&
+              item.evidenceIds.join() === [...parsed.evidenceIds].sort().join() &&
               item.ceiling.maxSensitivity === ceiling.maxSensitivity &&
               [...item.ceiling.scopes].sort().join() === [...ceiling.scopes].sort().join()) {
             if (job.status === 'ready') {
