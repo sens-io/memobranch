@@ -1,4 +1,4 @@
-import { checkReferences, openProject, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectPage } from './git-project.js';
+import { checkReferences, openProject, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectSnapshot, type ProjectPage } from './git-project.js';
 import { memoryBranch } from './memory-branch.js';
 import { inspectGraph, graphInput } from './wiki-graph.js';
 import { inspectRecall, debugOptions, type RecallDecision } from './recall-debug.js';
@@ -383,6 +383,52 @@ export class MemoryVault {
     }
     return result;
   }
+  // A matching key in an unrelated, explicitly identified repository is
+  // independent. Legacy, mixed or local evidence keeps global semantics.
+  private async matchingMemories(candidate: CandidateMeta, pages: ProjectPage[],
+      evidence?: Map<string, MarkdownDocument<EvidenceMeta>>) {
+    const matching: MarkdownDocument<MemoryMeta>[] = [];
+    const project = async (paths: string[]) => {
+      const repos = new Set<string>();
+      for (const path of paths) {
+        const doc = evidence ? evidence.get(path) : await this.readDocument<EvidenceMeta>(path, 'review');
+        const uri = doc?.meta.sourceUri;
+        if (!uri?.startsWith('git+file:') || !/\?project=[a-f0-9]{64}$/.test(uri)) return undefined;
+        repos.add(uri.slice(-64));
+      }
+      return repos.size === 1 ? [...repos][0] : undefined;
+    };
+    const current = await project(candidate.evidence);
+    for (const page of pages) {
+      const m = page.meta;
+      if (m.type !== 'memory' || !['active','conflicted'].includes(m.status) || m.scope !== candidate.scope ||
+          m.kind !== candidate.kind || normalizeKey(m.key) !== normalizeKey(candidate.key)) continue;
+      if (current) {
+        const previous = await project(m.evidence);
+        if (previous && current !== previous) continue;
+      }
+      matching.push(page as MarkdownDocument<MemoryMeta>);
+    }
+    return matching;
+  }
+
+  private async versionChoice(meta: CandidateMeta, pages: ProjectPage[], evidence: Map<string, MarkdownDocument<EvidenceMeta>>, snapshot: ProjectSnapshot) {
+    const refs = (paths: string[]) => paths.map(p => evidence.get(p)).filter((s): s is MarkdownDocument<EvidenceMeta> =>
+      !!s?.meta.sourceUri?.startsWith('git+file:'));
+    const sources = refs(meta.evidence);
+    if (meta.evidence.some(p => !evidence.has(p)) || sources.length !== 1 ||
+        await snapshot.text(sources[0]!.meta.sourceUri!) !== sourceBody(sources[0]!)) return;
+    const path = snapshot.path(sources[0]!.meta.sourceUri!);
+    const previous = [];
+    for (const old of await this.matchingMemories(meta, pages, evidence)) {
+      const prior = refs(old.meta.evidence);
+      if (old.meta.status !== 'active' || prior.length !== 1 || !path || snapshot.path(prior[0]!.meta.sourceUri!) !== path ||
+          !['changed','historical'].includes((await checkReferences(old.meta, evidence, snapshot))?.status ?? '')) return;
+      previous.push({ old, id: prior[0]!.meta.id });
+    }
+    return { id: sources[0]!.meta.id, previous };
+  }
+
   async projectStatus() {
     return this.settledRead(async () => {
       if (!this.project) return { configured: false as const };
@@ -393,20 +439,10 @@ export class MemoryVault {
       const { report } = await projectChecks(this.project, pages, byPath, snapshot);
       const candidates: string[] = [];
       if (this.principal.permissions.some(p => p === 'admin' || p === 'review')) {
+        const ordinary = await this.readDirectory<MemoryMeta>('wiki', 'read', {});
         for (const { meta } of await this.readDirectory<CandidateMeta>('candidates', 'read', {})) {
           if (meta.status !== 'pending') continue;
-          const refs = meta.evidence.map(path => byPath.get(path));
-          if (refs.includes(undefined)) continue;
-          const git = refs.filter(source => source?.meta.sourceUri?.startsWith('git+file:'));
-          if (git.length !== 1 || await snapshot.text(git[0]!.meta.sourceUri!) !== sourceBody(git[0]!)) continue;
-          const prior = pages.filter(({ meta: m }) => m.type === 'memory' && m.scope === meta.scope &&
-            m.kind === meta.kind && normalizeKey(m.key) === normalizeKey(meta.key));
-          if (prior.every(({ meta: m }) => {
-            const evidence = m.evidence.map(p => byPath.get(p)).filter(s => s?.meta.sourceUri?.startsWith('git+file:'));
-            const check = report.checks.find(c => c.id === m.id);
-            return m.status === 'active' && evidence.length === 1 && evidence[0]!.meta.sourceUri === git[0]!.meta.sourceUri &&
-              (check?.status === 'changed' || check?.status === 'historical');
-          })) candidates.push(meta.id);
+          if (await this.versionChoice(meta, ordinary, byPath, snapshot)) candidates.push(meta.id);
         }
       }
       await snapshot.validate();
@@ -467,19 +503,15 @@ export class MemoryVault {
       const candidate = (await this.readDirectory<CandidateMeta>('candidates', 'read', {}))
         .find(c => c.meta.id === action.candidate && c.meta.status === 'pending') ?? projectError();
       authorize(this.principal, 'review', candidate.meta);
-      const sources = gitSources(candidate.meta.evidence);
-      if (sources.length !== 1 || await project.text(sources[0]!.meta.sourceUri!) !== sourceBody(sources[0]!)) projectError();
-      const review = { ...base, sources: [{ id: sources[0]!.meta.id }] };
-      for (const old of pages) {
+      gitSources(candidate.meta.evidence);
+      const choice = await this.versionChoice(candidate.meta, pages, evidence, project) ?? projectError();
+      const review = { ...base, sources: [{ id: choice.id }] };
+      for (const { old, id } of choice.previous) {
         const m = old.meta;
-        if (m.type !== 'memory' || m.scope !== candidate.meta.scope || m.kind !== candidate.meta.kind ||
-            normalizeKey(m.key) !== normalizeKey(candidate.meta.key)) continue;
         authorize(this.principal, 'review', m);
-        const prior = gitSources(m.evidence);
-        if (prior.length !== 1 || prior[0]!.meta.sourceUri !== sources[0]!.meta.sourceUri ||
-            m.status === 'conflicted' || !['changed', 'historical'].includes((await checkReferences(m, evidence, project))?.status ?? '')) projectError();
+        gitSources(m.evidence);
         if (!m.projectReview) {
-          m.projectReview = { ...base, sources: [{ id: prior[0]!.meta.id }] };
+          m.projectReview = { ...base, sources: [{ id }] };
           m.revision++; m.updatedAt = nowIso();
           await this.writeDocument(old);
         }
@@ -1069,12 +1101,7 @@ export class MemoryVault {
       let changed = false;
       for (const candidate of candidates) {
         await this.assertEvidenceReferences(candidate.meta.evidence, 'review');
-        const matching = memories.filter((memory) =>
-          ['active', 'conflicted'].includes(memory.meta.status) &&
-          memory.meta.scope === candidate.meta.scope &&
-          memory.meta.kind === candidate.meta.kind &&
-          normalizeKey(memory.meta.key) === normalizeKey(candidate.meta.key),
-        );
+        const matching = await this.matchingMemories(candidate.meta, memories);
         if (matching.some(m => m.meta.projectReview)) {
           result.deferred.push(candidate.meta.id);
           continue;
@@ -1141,10 +1168,7 @@ export class MemoryVault {
         return { memoryId: existing.meta.id, memoryPath: existing.path };
       }
       const memories = (await this.readDirectory<MemoryMeta>('wiki', 'review')).filter((document) => document.meta.type === 'memory');
-      const conflicts = memories.filter((memory) =>
-        ['active', 'conflicted'].includes(memory.meta.status) && memory.meta.scope === candidate.meta.scope &&
-        memory.meta.kind === candidate.meta.kind && normalizeKey(memory.meta.key) === normalizeKey(candidate.meta.key),
-      );
+      const conflicts = await this.matchingMemories(candidate.meta, memories);
       if (conflicts.some(m => m.meta.projectReview)) throw new AgentMemoryError('VALIDATION_FAILED', 'Use project review for a version-specific fact');
       const same = conflicts.find((memory) => normalizeStatement(memory.body) === normalizeStatement(candidate.body));
       if (same) {

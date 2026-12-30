@@ -338,16 +338,26 @@ test('answer cannot cross a withdrawal of an indirect supporting page', async t 
 
 test('a replacement repository requires a new import for ordinary approval too', async t => {
   const { vault, propose, source, git, commit, fact, sync } = await projectFixture(t);
-  await vault.approve((await propose(4100)).id);
-  const pending = (await propose(4100)).id;
+  const first = await propose(4100);
+  const prior = await vault.approve(first.id);
+  const ev = (await sync()).entries[0]!.evidenceId!;
+  const pending = (await vault.propose({ key: 'Atlas port', kind: 'fact', statement: 'Atlas listens at 4100.',
+    confidence: 1, explicit: true, conditions: [], tags: [], scope: 'project', sensitivity: 'internal' }, [(await vault.get(ev)).path])).id;
+  assert.notEqual(first.id, pending);
+  assert.equal((await vault.get(pending)).meta.status, 'pending');
+  await vault.setMemoryValidity(prior.memoryId, { validFrom: new Date(Date.now() + 86400000).toISOString(), validUntil: null, expectedRevision: 1 });
   const status = await vault.projectStatus();
   assert.ok(status.configured && !status.candidates.includes(pending));
+  await vault.setMemoryValidity(prior.memoryId, { validFrom: null, validUntil: null, expectedRevision: 2 });
   await rename(source, source + '-prior');
   await mkdir(source);
   await git('init','-q','-b','main');
   await commit('guide.md',fact(4100));
   assert.equal((await vault.recall('Atlas')).text,'');
   assert.equal((await sync()).entries[0]?.action,'added');
+  const next = await vault.approve((await propose(4100)).id);
+  assert.notEqual(next.memoryId, prior.memoryId);
+  assert.match((await vault.recall('Atlas')).text, /4100/);
 });
 
 test('automatic reference text fits complete records and recall receipts can be reused at the cap', async t => {
@@ -365,4 +375,22 @@ test('automatic reference text fits complete records and recall receipts can be 
   assert.equal(receipt.receipt.decisions.length,1000);
   assert.equal(receipt.omittedDecisions,1);
   assert.equal((await run(receipt.receipt)).comparison.length,1000);
+});
+
+test('upgrading a legacy import to a bound project preserves source-specific approval', async t => {
+  const { vault, source, git, propose, commit, fact } = await projectFixture(t);
+  const old = new MemoryVault(vault.root);
+  const id = (await syncSources(old,source,{git:true,confirm:true})).entries[0]!.evidenceId!;
+  const first = await old.propose({key:'Atlas port', kind:'fact', statement:fact(4100), conditions:[], tags:[],
+    confidence:1, explicit:true, scope:'project', sensitivity:'internal'},[(await old.get(id)).path]);
+  await old.approve(first.id);
+  await git('switch','-qc','upgraded');
+  const current = await commit('guide.md',fact(4200));
+  const next = await propose(4200);
+  const status = await vault.projectStatus();
+  assert.ok(status.configured && status.candidates.includes(next.id));
+  await vault.reviewProject({ action:'approve', candidate:next.id, commit:current, confirm:true });
+  assert.match((await vault.recall('Atlas')).text,/4200/);
+  await git('switch','-q','main');
+  assert.match((await vault.recall('Atlas')).text,/4100/);
 });
