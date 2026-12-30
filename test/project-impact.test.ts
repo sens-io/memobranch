@@ -597,3 +597,41 @@ test('an approved replacement from the same source can repair an answer formerly
   assert.equal(answer.action, 'refresh');
   assert.ok(answer.answer.citations.some((c) => c.evidence.includes(next.path)));
 });
+
+test('historical source A cannot be replaced by new material on source B inherited from the catalog', async (t) => {
+  const { vault, initial, llm, capture } = await projectFixture(t);
+  const add = (content: string) =>
+    vault.capture({
+      content,
+      sourceUri: 'file:///team.md',
+      scope: 'project',
+      sensitivity: 'internal',
+      extract: false,
+    });
+  const other = await add('Team one');
+  await vault.wikiIngest({ evidenceIds: [other.evidenceId], apply: true });
+  const ev = String((await capture()).meta.id);
+  await vault.wikiIngest({ evidenceIds: [ev], apply: true });
+  const original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], data: object) =>
+    op === 'query'
+      ? ({ answer: 'Atlas port.', citations: ['source:' + ev], uncertainty: [] } as T)
+      : original<T>(op, data);
+  const { plan } = await vault.wikiFile(await vault.wikiQuery('Which port?'), { title: 'Test', apply: true });
+  await vault.projectImpact({ action: 'watch', pageId: wikiPageId(plan.query!.key), revision: 1, confirm: true });
+  await vault.reviewProject({
+    action: 'review',
+    id: wikiPageId('source:' + ev),
+    revision: 1,
+    sources: [{ id: ev }],
+    commit: initial,
+    historical: true,
+    confirm: true,
+  });
+  await add('Team two');
+  const g = (await list(vault)).groups[0]!;
+  const draft = await vault.projectImpact({ action: 'prepare', ...handle(g), confirm: true });
+  assert.equal(draft.action, 'prepare');
+  await vault.wikiApply(draft.plan);
+  assert.equal((await list(vault)).watches[0]?.ready, false);
+});

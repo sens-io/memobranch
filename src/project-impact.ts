@@ -294,6 +294,12 @@ export async function projectImpact(
             })
           : []
       );
+      // A source summary can have incidental evidence inherited from the catalog.
+      // Its own immutable identity must match the replacement under consideration.
+      const directSupport = (p: ProjectPage, e: Evidence) =>
+        p.meta.type === 'wiki-page' && p.meta.pageType === 'source'
+          ? p.meta.key === 'source:' + e.meta.id
+          : p.meta.evidence.includes(e.path);
       const selected = (w: Watch) => {
         const prior = w.pending?.find((p) => stored.has(p.pageId + '.md'));
         if (prior) {
@@ -326,7 +332,13 @@ export async function projectImpact(
           const current = change.latest;
           const eligible = current
             ? (references.get(current.path) ?? [])
-                .filter((p) => !blocked.has(p.meta.id) && !byPage.has(p.meta.id) && p.meta.id !== page.meta.id)
+                .filter(
+                  (p) =>
+                    directSupport(p, current) &&
+                    !blocked.has(p.meta.id) &&
+                    !byPage.has(p.meta.id) &&
+                    p.meta.id !== page.meta.id
+                )
                 .map((p) => [p.meta.id, p.meta.revision])
             : [];
           return { id, identity: change.identity, source: current?.meta.id, eligible };
@@ -338,7 +350,7 @@ export async function projectImpact(
             source &&
             source.meta.evidence.some((path) => {
               const ev = byPath.get(path);
-              if (!ev || !location(ev)) return false;
+              if (!ev || !location(ev) || !directSupport(source, ev)) return false;
               const group = changes.get(family(ev));
               return group && ids.has(group.id) && group.old.has(ev.meta.id);
             })
@@ -348,7 +360,12 @@ export async function projectImpact(
           changed &&
           !needsNewSource &&
           !page.meta.projectReview?.historical &&
-          cited.every((c) => c.current !== null && (!blocked.has(c.id) || byPage.has(c.id) || replaced(c.id))) &&
+          cited.every(
+            (c) =>
+              c.current !== null &&
+              (!blocked.has(c.id) ||
+                (byId.get(c.id)?.meta.projectReview?.historical ? replaced(c.id) : byPage.has(c.id) || replaced(c.id)))
+          ) &&
           supports.every((item) => item.eligible.length > 0);
         const version = hash([w, ref(page), cited, supports, changed]);
         return {
@@ -455,7 +472,11 @@ export async function projectImpact(
           stale();
         for (const id of view.groups) {
           const current = changes.get(id)?.latest;
-          if (!current || !answer.citations.some((c) => c.evidence.includes(current.path))) stale();
+          if (
+            !current ||
+            !answer.citations.some((c) => directSupport(byId.get(c.id)!, current) && c.evidence.includes(current.path))
+          )
+            stale();
         }
         const key = answerKey(watch.id, view.pageId);
         const { plan } = await engine.file(answer, { title: view.title, pageType: view.pageType, key });
