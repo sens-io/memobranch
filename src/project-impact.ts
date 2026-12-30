@@ -297,8 +297,16 @@ export async function projectImpact(
       // A source summary can have incidental evidence inherited from the catalog.
       // Its own immutable identity must match the replacement under consideration.
       const byEvidenceId = new Map(evidence.map((e) => [e.meta.id, e]));
-      const directSupport = (p: ProjectPage, e: Evidence) => {
+      const directSupport = (p: ProjectPage, e: Evidence, previous = false) => {
         const m = p.meta;
+        // A saved answer can have cited an older version of this same file.
+        // A new answer must be able to cite the exact current evidence path.
+        if (
+          !previous &&
+          e.meta.sourceUri?.startsWith('git+file:') &&
+          !decisions.get(m.id)?.sources.some((s) => s.id === e.meta.id && s.status === 'current')
+        )
+          return false;
         if (m.type !== 'wiki-page' || m.pageType !== 'source') return m.evidence.includes(e.path);
         const primary = byEvidenceId.get(sourcePageEvidence(m.key) ?? '');
         if (!primary) return false;
@@ -310,8 +318,7 @@ export async function projectImpact(
           primary.meta.sourceUri === e.meta.sourceUri &&
           primary.meta.scope === e.meta.scope &&
           primary.meta.sensitivity === e.meta.sensitivity &&
-          m.projectReview?.sources.some((s) => s.id === e.meta.id) &&
-          decisions.get(m.id)?.sources.some((s) => s.id === e.meta.id && s.status === 'current')
+          (previous || m.projectReview?.sources.some((s) => s.id === e.meta.id))
         );
       };
       const selected = (w: Watch) => {
@@ -364,7 +371,7 @@ export async function projectImpact(
             source &&
             source.meta.evidence.some((path) => {
               const ev = byPath.get(path);
-              if (!ev || !location(ev) || !directSupport(source, ev)) return false;
+              if (!ev || !location(ev) || !directSupport(source, ev, true)) return false;
               const group = changes.get(family(ev));
               return group && ids.has(group.id) && group.old.has(ev.meta.id);
             })

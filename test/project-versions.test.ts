@@ -200,6 +200,7 @@ test('a filed answer derived from reviewed evidence starts on the active version
   await v.reviewProject(both);
   const input = await v.wikiQuery('Atlas port?');
   const { plan } = await v.wikiFile(input, { title: 'Local Atlas answer' });
+  assert.deepEqual(plan.pages.find((p) => p.key === plan.query!.key)!.evidenceIds, [to]);
   const prepared = (await v.wikiPreview(plan)).pages.find((p) => p.key === plan.query!.key)!;
   assert.deepEqual(prepared.after.projectReview!.sources, [{ id: to }]);
   assert.ok(!prepared.after.projectReview!.either);
@@ -233,6 +234,7 @@ test('edited Wiki content does not keep the previous dual-version approval', asy
     return answer as T;
   };
   const { plan } = await v.wikiIngest({ evidenceIds: [other] });
+  assert.deepEqual(plan!.pages.find((p) => p.key === 'source:' + from)!.evidenceIds, [to]);
   const change = (await v.wikiPreview(plan)).pages.find((p) => p.key === 'source:' + from)!;
   assert.ok(!change.after.projectReview?.either);
   assert.deepEqual(new Set(change.after.projectReview?.sources.map((s) => s.id)), new Set([to, other]));
@@ -559,4 +561,178 @@ test('retiring a merged fact from the same file preserves both citations and adm
   const result = await v.recall('Atlas');
   assert.match(result.text, /4300/);
   assert.doesNotMatch(result.text, /4100/);
+});
+
+test('a historical primary summary cannot hide a current independent version', async (t) => {
+  const { v, from, to, id, both, git, initial } = await versions(t, true);
+  await v.reviewProject(both);
+  await v.reviewProject({
+    action: 'review',
+    id,
+    revision: 2,
+    commit: both.commit,
+    sources: [{ id: to }],
+    confirm: true,
+  });
+  await git('switch', '-q', 'main');
+  const { plan } = await v.wikiIngest({ evidenceIds: [from], apply: true });
+  const key = plan!.pages[0]!.key;
+  assert.ok(key.startsWith('source:' + from + ':version:'));
+  await v.reviewProject({
+    action: 'review',
+    id,
+    revision: 3,
+    commit: initial,
+    sources: [{ id: to }],
+    historical: true,
+    confirm: true,
+  });
+  const prepared = await v.wikiIngest({ evidenceIds: [from] });
+  assert.equal(prepared.plan?.pages[0]?.key, key);
+  await v.wikiApply(prepared.plan);
+  assert.deepEqual(
+    (await v.recall('Atlas')).wikiPages.map((p) => p.id),
+    [wikiPageId(key)]
+  );
+});
+
+test('same input supports separate versions across three different catalog snapshots', async (t) => {
+  const { vault: v, sync, commit, git } = await projectFixture(t);
+  const keys: string[] = [];
+  for (const number of [1, 2, 3]) {
+    await git('switch', '-qc', 'v' + number);
+    await commit('extra.md', 'Dependent note ' + number);
+    const entries = (await sync()).entries;
+    const input = entries.find((e) => e.path === 'guide.md')!.evidenceId!;
+    const extra = entries.find((e) => e.path === 'extra.md')!.evidenceId!;
+    await v.wikiIngest({ evidenceIds: [extra], apply: true });
+    const { plan } = await v.wikiIngest({ evidenceIds: [input], apply: true });
+    const key = plan!.pages[0]!.key;
+    assert.ok(!keys.includes(key));
+    keys.push(key);
+    assert.ok((await v.wikiIngest({ evidenceIds: [input] })).duplicate);
+  }
+  for (const [i, key] of keys.entries()) {
+    await git('switch', '-q', 'v' + (i + 1));
+    const matches = (await v.recall('Atlas')).wikiPages.filter((p) => keys.includes(p.key));
+    assert.deepEqual(
+      matches.map((p) => p.key),
+      [key]
+    );
+  }
+});
+
+test('a narrowed source with only paragraph support cannot promise the archived whole-file citation', async (t) => {
+  const { vault: v, capture, git, commit, fact } = await projectFixture(t);
+  const from = String((await capture()).meta.id);
+  await v.wikiIngest({ evidenceIds: [from], apply: true });
+  await git('switch', '-qc', 'extended');
+  const sha = await commit('guide.md', fact(4100) + '\n\nExtra notes.');
+  const to = String((await capture()).meta.id);
+  const id = wikiPageId('source:' + from);
+  await v.reviewProject({ action: 'both', id, from, to, commit: sha, revision: 1, confirm: true });
+  const { plan } = await v.wikiFile(await v.wikiQuery('Which Atlas port?'), { title: 'Which port', apply: true });
+  await v.projectImpact({ action: 'watch', pageId: wikiPageId(plan.query!.key), revision: 1, confirm: true });
+  await v.reviewProject({
+    action: 'review',
+    id,
+    commit: sha,
+    revision: 2,
+    sources: [{ id: to, paragraph: 1 }],
+    confirm: true,
+  });
+  await git('switch', '-q', 'main');
+  const pending = await v.projectImpact({ action: 'list' });
+  assert.ok(pending.action === 'list' && pending.watches[0]!.changed);
+  assert.equal(pending.watches[0]!.ready, false);
+});
+
+test('an archived alternative citation has a current replacement in the third version', async (t) => {
+  const { v, id, to, both, capture, commit, fact } = await versions(t, true);
+  await v.reviewProject(both);
+  const { plan } = await v.wikiFile(await v.wikiQuery('Which Atlas port?'), {
+    title: 'Answer for version B',
+    apply: true,
+  });
+  await v.projectImpact({ action: 'watch', pageId: wikiPageId(plan.query!.key), revision: 1, confirm: true });
+  await v.reviewProject({
+    action: 'review',
+    id,
+    revision: 2,
+    commit: both.commit,
+    sources: [{ id: to }],
+    historical: true,
+    confirm: true,
+  });
+  await commit('guide.md', fact(4300));
+  const current = await capture();
+  await v.wikiIngest({ evidenceIds: [String(current.meta.id)], apply: true });
+  const pending = await v.projectImpact({ action: 'list' });
+  assert.ok(pending.action === 'list');
+  const w = pending.watches[0]!;
+  assert.equal(w.ready, true);
+  const answer = await v.projectImpact({ action: 'refresh', id: w.id, version: w.version, confirm: true });
+  assert.ok(answer.action === 'refresh' && answer.answer.citations.some((c) => c.evidence.includes(current.path)));
+  await v.wikiApply(answer.plan);
+  const updated = await v.projectImpact({ action: 'list' });
+  assert.ok(updated.action === 'list' && !updated.watches[0]!.changed);
+});
+
+test('model input and lint cannot use an inactive alternative to support a suggestion', async (t) => {
+  const { v, both, llm, from, to } = await versions(t, true);
+  await v.reviewProject(both);
+  Object.defineProperty(llm, 'configured', { value: true });
+  let suggested = from;
+  let sent: unknown;
+  llm.wiki = async <T>(_op: string, request: object) => {
+    sent = (request as any).pages[0].projectReview;
+    return {
+      suggestions: [{ kind: 'gap', message: 'Clarify port', pageKeys: ['source:' + from], evidenceIds: [suggested] }],
+    } as T;
+  };
+  assert.equal((await v.wikiLint({ semantic: true })).semantic, 'failed');
+  assert.equal(sent, undefined);
+  suggested = to;
+  assert.equal((await v.wikiLint({ semantic: true })).semantic, 'available');
+});
+
+test('a repair cannot claim only a historical source while keeping current lineage', async (t) => {
+  const { v, both, llm, from, to } = await versions(t, true);
+  await v.reviewProject(both);
+  Object.defineProperty(llm, 'configured', { value: true });
+  const key = 'source:' + from;
+  let id = from;
+  llm.wiki = async <T>() =>
+    ({
+      suggestions: [
+        {
+          kind: 'gap',
+          message: 'Clarify port',
+          pageKeys: [key],
+          evidenceIds: [to],
+          repairs: [
+            {
+              key,
+              title: 'Atlas port',
+              summary: 'Current version',
+              body: 'Atlas 4100',
+              pageType: 'source',
+              evidenceIds: [id],
+              links: [],
+              status: 'active',
+              conditions: [],
+              uncertainty: [],
+            },
+          ],
+        },
+      ],
+    }) as T;
+  const failed = await v.wikiLint({ semantic: true });
+  assert.equal(failed.semantic, 'failed');
+  assert.equal(failed.plans.length, 0);
+  id = to;
+  const repaired = await v.wikiLint({ semantic: true });
+  assert.equal(repaired.semantic, 'available');
+  await v.wikiApply(repaired.plans[0]);
+  assert.match((await v.recall('Atlas')).text, /4100/);
 });

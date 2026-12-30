@@ -20,7 +20,7 @@ For the CLI and SDK, a changed item in project status offers `alternate` with `f
 
 If an approved ordinary fact changes its effective dates, a two-version decision becomes historical. The same applies when extending a version whose effective interval has already ended. Read the updated conditions and approve the current source again. Paragraph choices that would also authorize a competing version of the same fact are rejected. Expired alternatives do not block review.
 
-A corrected source summary keeps its original supporting evidence even when the current version changes. If another checkout still needs the original source, compiling that source can propose a separate version of its summary. Review that proposal before using it. A previously withdrawn or inaccessible page cannot be replaced through this workflow.
+A corrected source summary keeps its original supporting evidence even when the current version changes. If another checkout still needs the original source, compiling that source can propose a separate version of its summary. Review that proposal before using it. If the same input needs another version after a different dependency changes, the compiler can create a separate summary. Existing current versions are reused. A previously withdrawn or inaccessible page cannot be replaced through this workflow. The model receives the current evidence paths. The saved document retains the other versions for review.
 
 ## Review a specific reference
 

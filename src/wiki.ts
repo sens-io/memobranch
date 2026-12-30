@@ -173,7 +173,7 @@ export class WikiEngine {
     const aliases = new Map<string,string>();
     if (state.changed && (ordinaryOnly || sources.some(s => s.meta.sourceUri?.startsWith('git+file:')))) {
       for (const page of response.pages) {
-        if (page.key.startsWith('legacy:') || !state.changed.has(page.key)) continue;
+        if (page.key.startsWith('legacy:') || state.eligible.has(page.key)) continue;
         if (page.pageType === 'source') {
           const id = sourcePageEvidence(page.key);
           // Only the host can allocate a version key for a real current input.
@@ -182,8 +182,7 @@ export class WikiEngine {
           const existing = [...state.eligible.values()].find(p => p.meta.pageType === 'source' && sourcePageEvidence(p.meta.key) === id);
           if (existing) { aliases.set(page.key, existing.meta.key); continue; }
         }
-        const suffix = sha256(stable([page.key, [...input.evidenceIds].sort()])).slice(0, 24);
-        aliases.set(page.key, page.key.slice(0, 166) + ':version:' + suffix);
+        if (state.changed.has(page.key)) aliases.set(page.key, versionKey(page.key, input.evidenceIds, state));
       }
     }
     const drafts = response.pages.map(page => ({ ...page, key: aliases.get(page.key) ?? page.key,
@@ -539,9 +538,10 @@ export class WikiEngine {
     state.sourceIds = [evidenceId];
     await this.screenProject(state,selection.project);
     const drafts = edits.map(({key,body}):WikiPageDraft=>{
-      const {meta} = required(state.eligible.get(key),'Edited page unavailable');
+      const page = required(state.eligible.get(key),'Edited page unavailable');
+      const {meta} = page;
       if (!keys.includes(key) || meta.status !== 'active') fail('Only selected active pages may be edited');
-      const evidenceIds=meta.evidence.map(path=>required(selection.evidence.get(path),'Unavailable original evidence').meta.id);
+      const evidenceIds=readingSources(page, state.history).evidence.map(path=>required(selection.evidence.get(path),'Unavailable original evidence').meta.id);
       return {key,body,title:meta.title,pageType:meta.pageType,summary:meta.summary,
         status:'active',links:meta.links,evidenceIds:unique([...evidenceIds,evidenceId]),conditions:meta.conditions,
         uncertainty:meta.uncertainty,expiresAt:meta.expiresAt};
@@ -640,7 +640,7 @@ export class WikiEngine {
       // Metadata is literal text, not additional model-authored Markdown. The
       // generated-analysis disclaimer belongs in the body, not a 101st caveat.
       body: `# ${escapeMarkdown(input.title)}\n\n## Question\n\n${literalBlock(result.question)}\n\n## Generated analysis\n\nGenerated analysis; not independent raw evidence.\n\n${result.answer}\n\n## Generation\n\n${literalBlock(JSON.stringify(result.generation))}\n\n## Cited revisions\n\n${result.citations.map((item) => `- ${item.id} revision ${item.revision}`).join('\n')}\n\n## Uncertainty\n\n${literalBlock(JSON.stringify(uncertainty))}`,
-      evidenceIds: unique(pages.flatMap((page) => page.meta.evidence.map((path) => required(state.documents.get(path)?.meta.id as string | undefined, 'Citation evidence is unavailable')))),
+      evidenceIds: unique(pages.flatMap((page) => readingSources(page, state.history).evidence.map((path) => required(state.documents.get(path)?.meta.id as string | undefined, 'Citation evidence is unavailable')))),
       links: pages.map((page) => page.meta.key), status: pages.some((page) => page.meta.status === 'conflicted') ? 'conflicted' : 'active',
       conditions: unique(pages.flatMap((page) => page.meta.conditions)), uncertainty,
     };
@@ -681,7 +681,7 @@ export class WikiEngine {
     const response = checked(lintSchema, await this.request(state, 'lint', this.context(state, keys)));
     for (const suggestion of response.suggestions) {
       for (const key of suggestion.pageKeys) if (!keys.includes(key)) fail('Lint suggestion cites an unread page');
-      const validEvidence = new Set(suggestion.pageKeys.flatMap((key) => state.eligible.get(key)!.meta.evidence.map((path) => state.documents.get(path)?.meta.id)));
+      const validEvidence = new Set(suggestion.pageKeys.flatMap((key) => readingSources(state.eligible.get(key)!, state.history).evidence.map((path) => state.documents.get(path)?.meta.id)));
       for (const id of suggestion.evidenceIds) if (!validEvidence.has(id)) fail('Lint suggestion cites unsupported evidence');
       base.issues.push({ kind: suggestion.kind, message: suggestion.message, pageKeys: suggestion.pageKeys, evidenceIds: suggestion.evidenceIds, pageVersions: Object.fromEntries(suggestion.pageKeys.map((key) => [key, state.eligible.get(key)!.meta.revision])) });
       if (suggestion.repairs) {
@@ -878,7 +878,10 @@ export class WikiEngine {
 
   private context(state: State, keys: string[], sources: Evidence[] = []): object {
     const pages = keys.map((key) => required(state.eligible.get(key), 'Wiki context page is unavailable'));
-    const current = pages.map(page => ({ ...page.meta, ...readingSources(page, state.history) }));
+    const current = pages.map(page => {
+      const { projectReview: _review, ...fields } = page.meta;
+      return { ...fields, ...readingSources(page, state.history) };
+    });
     const evidencePaths = new Set([...sources.map((source) => source.path), ...current.flatMap(page => page.evidence)]);
     const evidence = [...state.evidence.values()].filter((source) => evidencePaths.has(source.path)).map((source) => ({ ...sourceMetadata(source), path: source.path }));
     return { rules: rulesDto(state), catalog: this.entries(state), evidence, sources: sources.map(sourceDto), pages: current };
@@ -997,6 +1000,17 @@ export class WikiEngine {
   private async makePlan(state: State, kind: WikiPlan['kind'], pages: WikiPageDraft[], contextKeys: string[], sourceIds: string[], receiptId?: string, query?: WikiPlan['query'], merge?: WikiPlan['merge'], integration?: WikiPlan['integration']): Promise<WikiPlan> {
     // Navigation titles and summaries are information too: their restrictions
     // travel with the result, even when the model did not request the full body.
+    // A model may repeat a source page's permanent key as an ID alongside
+    // its current replacement. Keep the lineage on the page, not in claims.
+    if (state.history?.size && (kind === 'compile' || kind === 'repair')) {
+      pages = pages.map(page => {
+        if (page.pageType !== 'source') return page;
+        const original = state.evidence.get(sourcePageEvidence(page.key) ?? '');
+        const old = state.eligible.get(page.key);
+        if (!original || !old || !state.history?.get(old.meta.id)?.has(original.path)) return page;
+        return { ...page, evidenceIds: page.evidenceIds.filter(id => id !== original.meta.id) };
+      });
+    }
     const expanded = this.expandDependentDrafts(state, pages);
     // A manual edit doesn't inspect the entire catalog. Bind the selection,
     // every affected page and their transitive support, even through cycles.
@@ -1078,7 +1092,7 @@ export class WikiEngine {
         expanded.set(page.meta.key, {
           key: page.meta.key, pageType: page.meta.pageType, title: page.meta.title, summary: page.meta.summary,
           body: page.body.split(generatedLinksMarker)[0]!.trim(),
-          evidenceIds: page.meta.evidence.map((path) => required(state.documents.get(path)?.meta.id as string | undefined, 'Dependent evidence is unavailable')),
+          evidenceIds: readingSources(page, state.history).evidence.map((path) => required(state.documents.get(path)?.meta.id as string | undefined, 'Dependent evidence is unavailable')),
           links: [...page.meta.links], status: page.meta.status === 'conflicted' ? 'conflicted' : 'active', conditions: [...page.meta.conditions], uncertainty: [...page.meta.uncertainty],
           ...(page.meta.expiresAt ? { expiresAt: page.meta.expiresAt } : {}),
         });
@@ -1106,7 +1120,7 @@ export class WikiEngine {
     // a previous conflict. Compilation and automatically carried dependents keep it.
     const resolved = new Set(plan.kind === 'repair' ? plan.pages.filter(page => page.status === 'active').map(page => page.key) : []);
     const sources = plan.sourceIds.map((id) => required(state.evidence.get(id), 'Wiki source is unavailable'));
-    const availableEvidence = new Set([...sources.map((source) => source.meta.id), ...consulted.flatMap((page) => page.meta.evidence.map((path) => state.documents.get(path)?.meta.id))]);
+    const availableEvidence = new Set([...sources.map((source) => source.meta.id), ...consulted.flatMap((page) => readingSources(page, state.history).evidence.map((path) => state.documents.get(path)?.meta.id))]);
     const timestamp = nowIso();
     const pages = plan.pages.map((draft): Page => {
       if (draft.key.startsWith('legacy:')) fail('Legacy atomic pages must be changed through the existing memory review workflow');
@@ -1137,9 +1151,8 @@ export class WikiEngine {
         if (!id || !original || (!draft.evidenceIds.includes(id) && !retained)) fail('Source page identity must name its immutable input');
         if (!old && draft.key !== 'source:' + id) {
           const root = 'source:' + id;
-          const suffix = sha256(stable([root, [...plan.sourceIds].sort()])).slice(0, 24);
           if (!state.project || plan.kind !== 'compile' || !plan.sourceIds.includes(id) || !state.changed?.has(root) ||
-              !original.meta.sourceUri?.startsWith('git+file:') || draft.key !== root + ':version:' + suffix)
+              !original.meta.sourceUri?.startsWith('git+file:') || draft.key !== versionKey(root, plan.sourceIds, state))
             fail('Invalid project source version');
         }
       }
@@ -1263,6 +1276,18 @@ function required<T>(value: T | undefined, message: string): T {
 function fail(message: string): never { throw new AgentMemoryError('VALIDATION_FAILED', message); }
 
 function asDocument(value: MarkdownDocument<object>): Document { return value as Document; }
+
+// The same input can need another summary after a dependency changes.
+// Skip only demonstrably stale slots. An unavailable slot is never replaced.
+function versionKey(root: string, ids: string[], state: State) {
+  const sorted = [...ids].sort();
+  for (let i = 0; i <= (state.changed?.size ?? 0); i++) {
+    const suffix = sha256(stable(i ? [root, sorted, i] : [root, sorted])).slice(0, 24);
+    const key = root.slice(0, 166) + ':version:' + suffix;
+    if (!state.changed?.has(key)) return key;
+  }
+  return fail('Cannot allocate an independent Wiki version');
+}
 
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
