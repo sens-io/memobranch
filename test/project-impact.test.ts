@@ -1,3 +1,4 @@
+import { WikiJobStore } from '../src/wiki-job-store.js';
 import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -94,6 +95,10 @@ test('one reminder for memory, source and watched answer, no model calls and no 
   assert.equal(approved.question, question);
   assert.equal(approved.citations[0]!.id, wikiPageId('source:' + fresh.meta.id));
   assert.match((await vault.get(q.pageId)).body, /4100/);
+  await vault.wikiRevoke(draft.plan.query!.key, 'retire');
+  const retired = await list(vault);
+  assert.equal(retired.watches.length, 0);
+  assert.equal(retired.unavailable.length, 1);
 });
 
 test('encrypted choices are private to the reader, survive unrelated commits and reopen on a changed source', async (t) => {
@@ -365,4 +370,176 @@ test('a checkout change while the compiler runs cannot save a plan or prematurel
   await assert.rejects(vault.projectImpact({ action: 'prepare', ...handle(group), confirm: true }), invalid);
   assert.equal(await vaultHead(), head);
   assert.equal((await list(vault)).groups[0]!.kind, 'unimported');
+});
+
+test('dependency updates keep a subscription and require citation of the revised page', async (t) => {
+  const { vault, ev, llm, question } = await watched(t);
+  const original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], data: object) => {
+    const result = await original<any>(op, data);
+    if (op === 'compile')
+      result.pages.push({
+        ...result.pages[0],
+        key: 'source:' + ev,
+        body: 'Port clarification',
+        evidenceIds: [ev, ...result.pages[0].evidenceIds],
+      });
+    if (op === 'query') return { answer: 'Port clarification', citations: ['source:' + ev], uncertainty: [] } as T;
+    return result as T;
+  };
+  const { plan } = await vault.wikiCorrect('source:' + ev, 'Clarify the port', { expectedRevision: 1 });
+  await vault.wikiApply(plan);
+  const after = await list(vault);
+  assert.equal(after.watches[0]?.question, question);
+  const q = after.watches[0]!;
+  assert.equal(q.changed, true);
+  assert.equal(q.ready, true);
+  assert.equal(q.citations[0]!.revision, 1);
+  assert.equal(q.citations[0]!.current, 2);
+  const draft = await vault.projectImpact({ action: 'refresh', ...handle(q), confirm: true });
+  assert.equal(draft.action, 'refresh');
+  assert.equal(draft.answer.citations[0]!.revision, 2);
+});
+
+test('historical support without a replacement never allows a refresh from unrelated pages', async (t) => {
+  const { vault, ev, initial, calls } = await watched(t);
+  await vault.reviewProject({
+    action: 'review',
+    id: wikiPageId('source:' + ev),
+    revision: 1,
+    sources: [{ id: ev }],
+    commit: initial,
+    historical: true,
+    confirm: true,
+  });
+  const unrelated = await vault.capture({
+    content: 'Unrelated task',
+    scope: 'project',
+    sensitivity: 'internal',
+    extract: false,
+  });
+  await vault.wikiIngest({ evidenceIds: [unrelated.evidenceId], apply: true });
+  const after = (await list(vault)).watches[0]!;
+  assert.equal(after.changed, true);
+  assert.equal(after.ready, false);
+  const previous = calls.length;
+  await assert.rejects(vault.projectImpact({ action: 'refresh', ...handle(after), confirm: true }), invalid);
+  assert.equal(calls.length, previous);
+});
+
+test('stale background drafts are not reused and permission order cannot create a duplicate', async (t) => {
+  const { vault, project, propose, fact, commit, capture } = await projectFixture(t);
+  await vault.approve((await propose(4100)).id);
+  await commit('guide.md', fact(4400));
+  await capture();
+  const opts = { action: 'enqueue', ...handle((await list(vault)).groups[0]!), confirm: true };
+  const a = await vault.projectImpact(opts);
+  assert.equal(a.action, 'enqueue');
+  const principal = localAdminPrincipal();
+  principal.scopes.reverse();
+  const peer = new MemoryVault(vault.root, { project, principal, masterKey });
+  const b = await peer.projectImpact(opts);
+  assert.equal(b.action, 'enqueue');
+  assert.equal(b.job.id, a.job.id);
+  await vault.wikiRunJob({ id: a.job.id });
+  const good = await vault.projectImpact(opts);
+  assert.equal(good.action, 'enqueue');
+  assert.equal(good.job.id, a.job.id);
+  const changes = await vault.settings();
+  await vault.updateSettings({ ...changes.values, name: 'Updated name' }, changes.revision);
+  await assert.rejects(vault.wikiReviewJob(a.job.id), invalid);
+  const replacement = await vault.projectImpact(opts);
+  assert.equal(replacement.action, 'enqueue');
+  assert.notEqual(replacement.job.id, a.job.id);
+});
+
+test('a new reader can list during compilation and a concurrent dismissal cancels the draft', async (t) => {
+  const { vault, project, propose, fact, commit, capture, llm } = await projectFixture(t);
+  await vault.approve((await propose(4100)).id);
+  await commit('guide.md', fact(4200));
+  await capture();
+  const peer = new MemoryVault(vault.root, { project, masterKey });
+  const group = (await list(vault)).groups[0]!,
+    original = llm.wiki;
+  let dismissed = false;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], data: object) => {
+    if (op === 'compile') {
+      await peer.projectImpact({ action: 'dismiss', ...handle(group), confirm: true });
+      dismissed = true;
+    }
+    return original<T>(op, data);
+  };
+  await assert.rejects(vault.projectImpact({ action: 'prepare', ...handle(group), confirm: true }), invalid);
+  assert.equal(dismissed, true);
+});
+
+test('can resubscribe after interrupted deletion of the local inbox key', async (t) => {
+  const { vault, watch } = await watched(t);
+  const file = (await readdir(join(vault.root, '.amem', 'project-inbox')))[0]!;
+  await vault.encryption.erase(file.slice(0, -5));
+  assert.deepEqual((await list(vault)).watches, []);
+  await vault.projectImpact(watch);
+  assert.equal((await list(vault)).watches.length, 1);
+});
+
+test('competing re-asks share one successor and later approval of the first draft is recognized', async (t) => {
+  const { vault, commit, fact, capture } = await watched(t);
+  await commit('guide.md', fact(4201));
+  await capture();
+  const edit = await vault.projectImpact({
+    action: 'prepare',
+    ...handle((await list(vault)).groups[0]!),
+    confirm: true,
+  });
+  assert.equal(edit.action, 'prepare');
+  await vault.wikiApply(edit.plan);
+  const latest = (await list(vault)).watches[0]!;
+  const action = { action: 'refresh', ...handle(latest), confirm: true };
+  const drafts = [];
+  for (let i = 0; i < 13; i++) {
+    const result = await vault.projectImpact(action);
+    assert.equal(result.action, 'refresh');
+    drafts.push(result.plan);
+  }
+  const first = drafts[0]!;
+  assert.ok(drafts.every((p) => p.query!.key === first.query!.key));
+  await vault.projectImpact({ action: 'pause', ...handle(latest), paused: true, confirm: true });
+  await vault.wikiApply(first);
+  const final = (await list(vault)).watches[0]!;
+  assert.equal(final.pageId, wikiPageId(first.query!.key));
+  assert.equal(final.changed, false);
+  assert.equal(final.paused, true);
+  await assert.rejects(vault.wikiApply(drafts.at(-1)!), invalid);
+});
+test('expired deferrals release saved capacity on the next decision', async (t) => {
+  const { vault, commit, fact, propose } = await projectFixture(t);
+  await vault.approve((await propose(4100)).id);
+  await commit('guide.md', fact(4200));
+  const group = (await list(vault)).groups[0]!;
+  await vault.projectImpact({ action: 'defer', ...handle(group), hours: 1, confirm: true });
+  const store = new WikiJobStore(vault.root, vault.encryption, 'project-inbox');
+  const key = (await store.ids())[0]!;
+  const state = (await store.read(key)) as { id: string; createdAt: string; decisions: { until: string | null }[] };
+  state.decisions[0]!.until = '2000-01-01T00:00:00.000Z';
+  await store.write(state);
+  assert.equal((await list(vault)).groups[0]!.status, 'open');
+  const doc = await vault.wikiIngest({
+    evidenceIds: [
+      String(
+        (await vault.capture({ content: 'New detail', scope: 'project', sensitivity: 'internal', extract: false }))
+          .evidenceId
+      ),
+    ],
+    apply: true,
+  });
+  assert.ok(doc.plan);
+  const result = await vault.wikiFile(await vault.wikiQuery('Other question?'), { title: 'Other', apply: true });
+  await vault.projectImpact({
+    action: 'watch',
+    pageId: wikiPageId(result.plan.query!.key),
+    revision: 1,
+    confirm: true,
+  });
+  const kept = (await store.read(key)) as typeof state;
+  assert.equal(kept.decisions.length, 0);
 });

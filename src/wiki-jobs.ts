@@ -78,7 +78,6 @@ export class WikiJobs {
     const parsed = validation.data;
     return this.port.locked(async () => {
       const config = await this.authorize(true);
-      if ((await this.store.ids()).length >= 100) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Remove completed Wiki jobs before enqueueing more');
       const maxSensitivity = maintenance && this.port.principal.maxSensitivity !== 'public' ? 'internal' : this.port.principal.maxSensitivity;
       const ceiling = ceilingSchema.parse({ scopes: [...new Set(this.port.principal.scopes)], maxSensitivity });
       if (maintenance) {
@@ -87,9 +86,21 @@ export class WikiJobs {
           const item = await this.owned(job.id);
           if (item.maintenance?.projectId === maintenance.projectId && item.maintenance.commit === maintenance.commit &&
               item.evidenceIds.length === 1 && item.evidenceIds[0] === parsed.evidenceIds[0] &&
-              JSON.stringify(item.ceiling) === JSON.stringify(ceiling)) return job;
+              item.ceiling.maxSensitivity === ceiling.maxSensitivity &&
+              [...item.ceiling.scopes].sort().join() === [...ceiling.scopes].sort().join()) {
+            if (job.status === 'ready') {
+              if (!item.plan) continue;
+              try { await this.port.preview(item.plan, item.ceiling); }
+              catch (error) {
+                if (error instanceof AgentMemoryError && error.code==='VALIDATION_FAILED') continue;
+                throw error;
+              }
+            }
+            return job;
+          }
         }
       }
+      if ((await this.store.ids()).length >= 100) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Remove completed Wiki jobs before enqueueing more');
       await this.port.evidence(parsed.evidenceIds, ceiling);
       const timestamp = nowIso();
       const job: Job = { ...(maintenance && { maintenance }), version: 1, id: `wj-${randomUUID().replaceAll('-', '')}`, vaultId: config.vaultId, tenantId: config.tenantId,

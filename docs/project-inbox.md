@@ -14,7 +14,7 @@ A new document is evidence to inspect. It never approves a fact or replaces an a
 
 File and approve a Wiki query or comparison. In its document details choose **订阅此问题**. The list includes the last approved page, question, citation revisions, unresolved issues and conflicts. A pause removes the question from reminders. Resume it or remove the subscription without deleting the page.
 
-After the dependencies change, first approve updated support. **生成新答案草稿** runs a new query. It must cite current support for every affected group. Approval creates a separate answer page. The subscription follows its approved revision and the previous page stays available for inspection. Unavailable pages expose only an opaque removal handle. Review generated analysis as such, never as new raw evidence.
+After the dependencies change, first approve updated support. **生成新答案草稿** runs a new query. It must cite current support for every affected group. Approval creates a separate answer page. Repeated drafts compete for the same next page. An earlier draft can still win until one is approved. The subscription follows its approved revision and the previous page stays available for inspection. Revoking that page never restores an older answer. Unavailable pages expose only an opaque removal handle. Review generated analysis as such, never as new raw evidence.
 
 ## Interfaces
 

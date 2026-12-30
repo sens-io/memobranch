@@ -925,6 +925,11 @@ export class WikiEngine {
         ...labels, revision: (old?.meta.revision ?? 0) + 1, createdAt: old?.meta.createdAt ?? timestamp, updatedAt: timestamp,
         status: draft.status === 'conflicted' || plan.merge?.conflicted || imported.some(item => item.conflicted) || context.some((item) => item.meta.status === 'conflicted' && !resolved.has(item.meta.key)) ? 'conflicted' : 'active',
         evidence: evidencePaths, links: unique([...draft.links, ...(old?.meta.links ?? [])]).filter((key) => key !== draft.key), dependencies, rules, conditions, uncertainty, ...(expires ? { expiresAt: expires } : {}),
+        // Propagating a dependency revision retains the archived analysis.
+        // Never attach the old filing identity to edited questions or answers.
+        ...(old?.meta.originHash && ['query','comparison'].includes(draft.pageType) &&
+          old.meta.title === draft.title && old.body.split(generatedLinksMarker)[0]!.trim() === draft.body.trim()
+          ? { originHash: old.meta.originHash } : {}),
         ...(plan.query?.key === draft.key ? { originHash: plan.query.hash } : {}),
         ...(plan.merge?.key === draft.key ? { originHash: sha256(stable(plan)) } : {}),
         ...(plan.integration?.key === draft.key ? { originHash: sha256(stable(plan)) } : {}),
