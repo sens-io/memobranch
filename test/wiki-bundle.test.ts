@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
 import { MemoryVault, localAdminPrincipal } from '../src/index.js';
+import { withOperation } from '../src/operation.js';
 import { WikiEngine } from '../src/wiki.js';
 import { wikiPageId } from '../src/wiki-schema.js';
 import { wikiLocalLinks } from '../src/wiki-links.js';
@@ -16,7 +17,7 @@ const main = 'entity:atlas',
   keys = [main, guide],
   first = wikiPageId(main) + '.md',
   second = wikiPageId(guide) + '.md';
-async function linked(t: TestContext, inline = true, extraTitle = '', linkPrefix = '') {
+async function linked(t: TestContext, inline = true, extraTitle = '', linkPrefix = '', example = '') {
   const f = await projectFixture(t),
     v = f.vault;
   const id = String((await f.capture()).meta.id),
@@ -51,7 +52,7 @@ async function linked(t: TestContext, inline = true, extraTitle = '', linkPrefix
           pageType: 'entity',
           summary: 'Local port',
           links: [guide, source],
-          body: 'The Atlas port is 4100.' + (inline ? ' [Guide](' + linkPrefix + second + '#server)' : ''),
+          body: 'The Atlas port is 4100.' + (inline ? ' [Guide](' + linkPrefix + second + '#server)' : '') + example,
         },
         {
           ...base,
@@ -630,11 +631,15 @@ test('returning a mixed selection uses the edited scope and restores a restricte
 });
 
 test('Unicode line separators in titles and same-directory links survive a round trip without changing code examples', async (t) => {
-  const { v, changes, result } = await linked(t, true, '\u2028test\u2029end', '../pages/');
+  const path = '[Guide](../pages/' + second + '#server)';
+  const example = '\n\nInline `' + path + '`\n\n~~~md\n' + path + '\n~~~';
+  const { v, changes, result } = await linked(t, true, '\u2028test\u2029end', '../pages/', example);
+  assert.ok(result.files[first]!.includes(example));
   assert.ok(result.files[first]!.includes('[Guide](' + second + '#server)'));
   const edited = await returnPlan(v, changes);
   await v.wikiApply(edited.plan);
   const page = await v.get(wikiPageId(main));
+  assert.ok(page.body.includes(example));
   assert.match(String(page.meta.title), /\u2028test\u2029end/);
   assert.ok(page.body.includes('[Guide](' + second + '#server)'));
 });
@@ -648,6 +653,8 @@ test('meaningful indentation, hidden footers and over-budget canonical bodies fa
   });
   await assert.rejects(v.wikiBundle(supplied('    The Atlas port is 4100.')), /indent/i);
   await assert.rejects(v.wikiBundle(supplied('    Updated first line')), /indent/i);
+  assert.equal((await v.wikiBundle(supplied('\n\nUpdated first line'))).status, 'preview');
+  await assert.rejects(v.wikiBundle(supplied('\n    Updated first line')), /indent/i);
   await assert.rejects(v.wikiBundle(supplied('~~~js\nconst n=5')), /close|code|navigation/i);
   await assert.rejects(v.wikiBundle(supplied('x'.repeat(100000))), { code: 'CONTENT_TOO_LARGE' });
   assert.equal((await v.wikiBundle(supplied('~~~js\nconst n=5\n~~~'))).status, 'preview');
@@ -744,3 +751,85 @@ test('a valid cycle keeps indirect long pages out of a correction prompt and in 
   await v.wikiApply(plan);
   assert.match((await v.get(wikiPageId(a))).body, /Reviewed/);
 });
+
+test('a cancellation arriving at durable capture includes the exact retained evidence and permits a clean retry', async (t) => {
+  const { v, changes, vaultHead } = await linked(t);
+  const preview = await v.wikiBundle({ action: 'return', files: changes });
+  if (preview.status !== 'preview') throw Error();
+  const args = { action: 'return', files: changes, approval: preview.approval };
+  const controller = new AbortController();
+  const commit = v.git.commit.bind(v.git);
+  const hook = t.mock.method(v.git, 'commit', async (...args: Parameters<typeof commit>) => {
+    const result = await commit(...args);
+    controller.abort();
+    return result;
+  });
+  let receipt: { evidenceId: string; commit: string } | undefined;
+  await assert.rejects(
+    withOperation(controller.signal, () => v.wikiBundle(args)),
+    (error: any) => {
+      assert.equal(error.code, 'OPERATION_CANCELLED');
+      receipt = error.safeDetails?.completedBundle;
+      assert.ok(receipt?.evidenceId);
+      return true;
+    }
+  );
+  hook.mock.restore();
+  assert.equal(receipt!.commit, await vaultHead());
+  assert.match((await v.get(receipt!.evidenceId)).body, /for development/);
+  const retry = await v.wikiBundle(args);
+  if (retry.status !== 'proposed') throw Error();
+  assert.equal(retry.evidenceId, receipt!.evidenceId);
+  assert.equal(await vaultHead(), receipt!.commit);
+});
+
+test(
+  'Web rejects a small return whose full dependent review would not fit before saving any edits',
+  { timeout: 90000 },
+  async (t) => {
+    const { vault: v, llm, capture, project, vaultHead } = await projectFixture(t);
+    const id = String((await capture()).meta.id);
+    const key = 'source:' + id;
+    const common = {
+      body: 'Brief source',
+      title: 'Page',
+      summary: 'Note',
+      status: 'active',
+      evidenceIds: [id],
+      uncertainty: [],
+      conditions: [],
+      links: [],
+    };
+    const pages = [
+      { ...common, pageType: 'source', key },
+      ...Array.from({ length: 30 }, (_, i) => ({
+        ...common,
+        pageType: 'concept',
+        key: 'concept:large-' + i,
+        body: '文'.repeat(95000),
+        links: [key],
+      })),
+    ];
+    llm.wiki = async <T>() => ({ pages }) as T;
+    await v.wikiIngest({ evidenceIds: [id], apply: true });
+    const head = await vaultHead();
+    const out = await v.wikiBundle({ action: 'export', keys: [key] });
+    if (out.status !== 'preview') throw Error();
+    const name = wikiPageId(key) + '.md',
+      files = { ...out.previewFiles! };
+    files[name] = files[name]!.replace('Brief source', 'Reviewed source');
+    const server = await startWebServer(v.root, { project, masterKey });
+    t.after(() => server.stop());
+    const res = await fetch(server.url + '/api/bundle', {
+      method: 'POST',
+      headers: { Origin: server.url, Authorization: 'Bearer ' + server.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'return', files }),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 400);
+    assert.equal(body.error.code, 'CONTENT_TOO_LARGE');
+    assert.ok(!body.error.completedBundle);
+    assert.equal(await vaultHead(), head);
+    assert.equal((await v.wikiBundle({ action: 'return', files })).status, 'preview');
+  }
+);

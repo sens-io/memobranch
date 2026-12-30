@@ -312,6 +312,15 @@ export class WikiEngine {
     // unrelated knowledge arrived since the first filing.
     const filed = plan.query && state.eligible.get(plan.query.key);
     const prepared = filed && filed.meta.originHash === plan.query?.hash ? [filed] : await this.prepare(state, plan, 'read');
+    const preview = this.reviewPages(state, plan, prepared);
+    await this.revalidate(state);
+    if (plan.merge) assertMergeTime(plan.merge);
+    if (plan.integration) assertWikiIntegrationTime(plan.integration);
+    await project?.validate();
+    return { prepared, preview };
+  }
+
+  private reviewPages(state: State, plan: WikiPlan, prepared: Page[]): WikiPreview {
     const version = (page: Page): WikiReviewVersion => ({
       ...(page.meta.projectReview && { projectReview: page.meta.projectReview }),
       revision: page.meta.revision, body: page.body, status: page.meta.status,
@@ -325,11 +334,7 @@ export class WikiEngine {
       return { key: page.meta.key, title: page.meta.title, pageType: page.meta.pageType, operation,
         before: old ? version(old) : null, after: version(after), diff: reviewDiff(old?.body ?? '', after.body) };
     });
-    await this.revalidate(state);
-    if (plan.merge) assertMergeTime(plan.merge);
-    if (plan.integration) assertWikiIntegrationTime(plan.integration);
-    await project?.validate();
-    return { prepared, preview: { kind: plan.kind, pages, affectedPageKeys: pages.filter(page => page.operation !== 'unchanged').map(page => page.key) } };
+    return { kind: plan.kind, pages, affectedPageKeys: pages.filter(page => page.operation !== 'unchanged').map(page => page.key) };
   }
 
   async pageByKey(key: string, selection?: { includeSensitive?: boolean; includeSecret?: boolean }): Promise<Page> {
@@ -490,7 +495,8 @@ export class WikiEngine {
    * confirms a capture. Use a private read adapter with an inert proof and
    * an evidence path of the same length as captureGuarded's real path. */
   async preflightBundle(keys: string[], digest: string, edits: { key: string; body: string }[],
-    input: { scope: Scope; sensitivity: Sensitivity; sourceUri: string; content: string }): Promise<void> {
+    input: { scope: Scope; sensitivity: Sensitivity; sourceUri: string; content: string },
+    inspect?: (plan: WikiPlan, review: WikiPreview) => void): Promise<void> {
     const { scope, sensitivity, sourceUri, content } = input;
     const sha = evidenceDigest(scope, sensitivity, sourceUri, content);
     const id = `ev-${sha.slice(0, 12)}`;
@@ -508,12 +514,13 @@ export class WikiEngine {
         return directory === 'evidence' && !current.some(doc => doc.meta.id === id)
           ? [...current, asDocument(virtual)] : current;
       } });
-    await preview.proposeBundle(keys, digest, edits, id);
+    await preview.proposeBundle(keys, digest, edits, id, inspect);
   }
 
   /** A returned note is an exact human edit. It must not invoke an LLM,
    * approve itself, ingest unrelated pages or bypass the signed review. */
-  async proposeBundle(keys:string[],digest:string,edits:{key:string;body:string}[], evidenceId:string) {
+  async proposeBundle(keys: string[], digest: string, edits: { key: string; body: string }[], evidenceId: string,
+    inspect?: (plan: WikiPlan, review: WikiPreview) => void) {
     const selection = await this.bundleSelection(keys);
     if (digest !== selection.digest) fail('Exchange source changed. Export again');
     const state = await this.load('write',false,{});
@@ -528,8 +535,9 @@ export class WikiEngine {
         status:'active',links:meta.links,evidenceIds:unique([...evidenceIds,evidenceId]),conditions:meta.conditions,
         uncertainty:meta.uncertainty,expiresAt:meta.expiresAt};
     });
-    const plan=await this.makePlan(state,'exchange',drafts,keys,[evidenceId]);
-    await this.prepare(state,plan,'read');
+    const plan = await this.makePlan(state, 'exchange', drafts, keys, [evidenceId]);
+    const prepared = await this.prepare(state, plan, 'read');
+    inspect?.(plan, this.reviewPages(state, plan, prepared));
     await state.project?.validate();
     selection.validate();
     return plan;

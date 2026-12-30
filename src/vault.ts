@@ -159,8 +159,9 @@ export class MemoryVault {
       wikiBundle(this, this.wikiEngine(), args, (options,guard)=>this.captureGuarded(options,guard), destination, publish));
   }
 
-  async wikiBundle(input: unknown) {
-    return wikiBundle(this, this.wikiEngine(), input, (options,guard)=>this.captureGuarded(options,guard));
+  async wikiBundle(input: unknown, assertFits?: (value: unknown) => void) {
+    return wikiBundle(this, this.wikiEngine(), input, (options,guard)=>this.captureGuarded(options,guard),
+      'memory', undefined, assertFits);
   }
 
   async wikiCatalog() { return this.wikiEngine().catalog(); }
@@ -854,7 +855,7 @@ export class MemoryVault {
     return this.captureGuarded({ ...options, extract: false }, { ...guard, reuseExistingWithoutCommit: true });
   }
 
-  private async captureGuarded(options: CaptureOptions, guard?: { revalidate(): Promise<void>; validate(): void; reuseExistingWithoutCommit?: boolean; allowWikiImport?: boolean }): Promise<CaptureResult> {
+  private async captureGuarded(options: CaptureOptions, guard?: { revalidate(): Promise<void>; validate(): void; reuseExistingWithoutCommit?: boolean; allowWikiImport?: boolean; committed?(id: string, commit: string | null): void }): Promise<CaptureResult> {
     this.assertInitialized();
     const config = await this.config();
     const content = options.content.trim();
@@ -896,6 +897,7 @@ export class MemoryVault {
       await this.appendLog('capture', actor, `${evidenceId} (${scope}/${sensitivity})`);
       return { evidence, duplicate: false };
     }, undefined, guard ? { revalidateBeforeCommit: guard.revalidate, validateBeforeCommit: guard.validate,
+      onCommitted: commit => guard.committed?.(evidenceId, commit),
       ...(guard.reuseExistingWithoutCommit ? { noCommitIf: value => value.duplicate } : {}) } : {});
 
     let candidates: Array<{ id: string; path: string }> = [];
@@ -1981,7 +1983,7 @@ export class MemoryVault {
     message: string,
     action: () => Promise<T>,
     resourceIds?: string[],
-    options: { allowLegacyEvidence?: boolean; allowPlaintextRequiredEncryption?: boolean; rollbackOnCommitFailure?: boolean; revalidateBeforeCommit?: () => Promise<void>; validateBeforeCommit?: () => void; noCommitIf?: (value: T) => boolean } = {},
+    options: { allowLegacyEvidence?: boolean; allowPlaintextRequiredEncryption?: boolean; rollbackOnCommitFailure?: boolean; revalidateBeforeCommit?: () => Promise<void>; validateBeforeCommit?: () => void; noCommitIf?: (value: T) => boolean; onCommitted?: (commit: string | null) => void } = {},
   ): Promise<{ value: T; commit: string | null }> {
     authorize(this.principal, permission);
     return this.telemetry.operation(operation, this.principal, async () => withFileLock(join(this.root, '.amem', 'write.lock'), async () => {
@@ -2024,6 +2026,7 @@ export class MemoryVault {
         ready = true;
         const commit = await withoutCancellation(() => transaction.commit());
         recordCommit(operation, commit);
+        options.onCommitted?.(commit);
         this.activeTransaction = null;
         this.activePermission = null;
         throwIfCancelled();

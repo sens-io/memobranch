@@ -9,7 +9,7 @@ import { generatedLinksMarker, type WikiEngine } from './wiki.js';
 import { wikiLocalLinks } from './wiki-links.js';
 import { stableWikiJson, WikiProof } from './wiki-proof.js';
 import type { CaptureOptions, CaptureResult, MemoryVault } from './vault.js';
-import type { WikiPlan } from './wiki-types.js';
+import type { WikiPlan, WikiPreview } from './wiki-types.js';
 
 export const bundleLimit = 2_000_000;
 const receipt = z.string().regex(/^[a-f0-9]{64}$/);
@@ -35,7 +35,12 @@ export type BundleAction = z.input<typeof bundleAction>;
 type Selection = Awaited<ReturnType<WikiEngine['bundleSelection']>>;
 type Capture = (
   options: CaptureOptions,
-  guard: { revalidate(): Promise<void>; validate(): void; reuseExistingWithoutCommit: true }
+  guard: {
+    revalidate(): Promise<void>;
+    validate(): void;
+    reuseExistingWithoutCommit: true;
+    committed(id: string, commit: string | null): void;
+  }
 ) => Promise<CaptureResult>;
 type Edit = { key: string; before: string; body: string; diff: ReturnType<typeof reviewDiff> };
 export interface RecordInfo {
@@ -143,16 +148,26 @@ function portableBody(page: Page) {
   while ((step = walker.next())) {
     const node = step.node;
     if (!step.entering || !['link', 'image'].includes(node.type) || !node.destination) continue;
-    const match = /^(?:\.\/)*\.\.\/pages\/(wp-[a-f0-9]{24}\.md)(?=[?#]|$)/.exec(node.destination);
+    const match = /^(?:\.\/)*\.\.\/pages\/(?=wp-[a-f0-9]{24}\.md(?:[?#]|$))/.exec(node.destination);
     if (!match) continue;
-    node.destination = match[1]! + node.destination.slice(match[0].length);
+    node.destination = node.destination.replace('../pages/', '');
     changed = true;
   }
   if (!changed) return original;
-  const portable = original.replace(
-    /(\]\(\s*<?|^\s{0,3}\[[^\n]+\]:[ \t]*<?)(?:\.\/)*\.\.\/pages\/(wp-[a-f0-9]{24}\.md)(?=[?#>\s)]|$)/gm,
-    '$1$2'
-  );
+  // CommonMark exposes destinations but no offsets for inline links. Label
+  // occurrences in a second parse to identify which ones are actual targets.
+  const marker = 'mb-' + sha256(original).slice(0, 18) + '-';
+  const candidate = /\.\.\/pages\/(?=wp-[a-f0-9]{24}\.md)/g;
+  const marked = original.replace(candidate, (_, i: number) => marker + i + '/');
+  const targets = new Set<number>();
+  const probe = new Parser().parse(marked).walker();
+  while ((step = probe.next())) {
+    const node = step.node;
+    if (!step.entering || !['link', 'image'].includes(node.type) || !node.destination) continue;
+    const path = node.destination.replace(/^(?:\.\/)+/, '');
+    if (path.startsWith(marker)) targets.add(Number(path.slice(marker.length).split('/')[0]));
+  }
+  const portable = original.replace(candidate, (prefix, i: number) => (targets.has(i) ? '' : prefix));
   if (new XmlRenderer().render(document) !== new XmlRenderer().render(new Parser().parse(portable)))
     formatting(
       'link',
@@ -260,7 +275,7 @@ function readEdits(selected: Selection, base: ReturnType<typeof render>, files: 
       { prefix, suffix, before } = base.parts.get(name)!;
     const value = normalize(files[name] ?? '');
     if (!value.startsWith(prefix) || !value.endsWith(suffix)) stale();
-    const raw = value.slice(prefix.length, -suffix.length);
+    const raw = value.slice(prefix.length, -suffix.length).replace(/^(?:[ \t]*\n)+/, '');
     if (raw.trimStart() !== raw && raw.trimStart() !== '')
       formatting(
         'indent',
@@ -290,7 +305,8 @@ export async function wikiBundle(
   input: unknown,
   capture: Capture,
   destination = 'memory',
-  publish?: (files: Record<string, string>, validate: () => Promise<void>) => Promise<void>
+  publish?: (files: Record<string, string>, validate: () => Promise<void>) => Promise<void>,
+  assertFits?: (value: unknown) => void
 ): Promise<BundleResult> {
   const parsed = bundleAction.safeParse(input);
   if (!parsed.success) invalid('Choose up to 25 unique Wiki keys, or return a complete exported bundle');
@@ -327,9 +343,23 @@ export async function wikiBundle(
     if (request.action === 'return' && content.length > current.limit)
       throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Returned edits exceed the configured evidence limit');
     const sourceUri = 'urn:memobranch:wiki-return:' + proof;
+    const inspect = assertFits
+      ? (plan: WikiPlan, review: WikiPreview) => {
+          assertFits({ plan, confirm: true });
+          assertFits(review);
+          assertFits({
+            status: 'proposed',
+            plan,
+            notice,
+            pages: base.pages,
+            evidenceId: 'ev-' + '0'.repeat(12),
+            commit: '0'.repeat(64),
+          });
+        }
+      : undefined;
     if (request.action === 'return') {
       guard();
-      await engine.preflightBundle(selection, current.digest, changes, { ...labels, content, sourceUri });
+      await engine.preflightBundle(selection, current.digest, changes, { ...labels, content, sourceUri }, inspect);
     }
     const approval = await signer.sign({
       kind: 'wiki-bundle-review',
@@ -343,7 +373,7 @@ export async function wikiBundle(
     if (request.approval && request.approval !== approval) stale();
     await check();
     if (request.action === 'export' && request.approval && publish) await publish(base.files, check);
-    return { current, labels, base, check, guard, edits, content, changes, approval, sourceUri };
+    return { current, labels, base, check, guard, edits, content, changes, approval, sourceUri, inspect };
   }, 'read');
   const { current, base, guard, check, edits, content, changes, approval, sourceUri } = prepared;
   const summary = { pages: base.pages, notice };
@@ -364,26 +394,31 @@ export async function wikiBundle(
   }
   // Capture cannot be nested under a read lock. Validate again while the writer
   // owns the vault and once more when constructing the signed proposal.
-  const saved = await capture(
-    { content, sourceUri, ...prepared.labels, extract: false },
-    {
-      reuseExistingWithoutCommit: true,
-      validate: guard,
-      revalidate: async () => {
-        if ((await engine.bundleSelection(selection)).digest !== current.digest) stale();
-        await check();
-      },
-    }
-  );
-  const completedBundle = { evidenceId: saved.evidenceId, commit: saved.commit };
+  let completedBundle: { evidenceId: string; commit: string | null } | undefined;
   try {
+    const saved = await capture(
+      { content, sourceUri, ...prepared.labels, extract: false },
+      {
+        reuseExistingWithoutCommit: true,
+        committed(evidenceId, commit) {
+          completedBundle = { evidenceId, commit };
+        },
+        validate: guard,
+        revalidate: async () => {
+          if ((await engine.bundleSelection(selection)).digest !== current.digest) stale();
+          await check();
+        },
+      }
+    );
+    completedBundle = { evidenceId: saved.evidenceId, commit: saved.commit };
     const plan = await vault.withReadSnapshot(
-      () => engine.proposeBundle(selection, current.digest, changes, saved.evidenceId),
+      () => engine.proposeBundle(selection, current.digest, changes, saved.evidenceId, prepared.inspect),
       'write'
     );
     await check();
     return { ...summary, status: 'proposed', plan, ...completedBundle };
   } catch (error) {
+    if (!completedBundle) throw error;
     const failure = toAgentMemoryError(error);
     throw new AgentMemoryError(
       failure.code,

@@ -48,7 +48,7 @@ function route<T>(permission: Permission, schema: z.ZodType<T>, action: (vault: 
 }
 
 const routes: Record<string, Route> = {
-  bundle: route('read',bundleAction,(vault,request)=>vault.wikiBundle(request)),
+  bundle: route('read', bundleAction, (vault, request) => vault.wikiBundle(request, assertReviewBytes)),
   handoff: route('read', handoffAction, (vault, request) => vault.handoff(request)),
   inbox: route('read', impactAction, (vault,input) => vault.projectImpact(input)),
   'project-check': route('read', projectCheckInput, (vault, input) => vault.projectCheck(input)),
