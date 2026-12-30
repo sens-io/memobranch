@@ -14,6 +14,8 @@ See what your agent learned, check the source, and decide what it should remembe
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A520-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 20+">
   <a href="https://github.com/sens-io/memobranch/actions/workflows/ci.yml"><img src="https://github.com/sens-io/memobranch/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-2563EB?style=flat-square" alt="MIT License">
+  <a href="https://glama.ai/mcp/servers/sens-io/memobranch"><img src="https://img.shields.io/badge/Glama-MCP-7155E9?style=flat-square" alt="MemoBranch on Glama"></a>
+  <a href="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.sens-io%2Fmemobranch/versions/latest"><img src="https://img.shields.io/badge/MCP_Registry-listed-087F73?style=flat-square" alt="Official MCP Registry"></a>
 </p>
 
 [Quick start](#-quick-start) · [Connect an agent](docs/integrations.md) · [Memory branches](docs/memory-branches.md) · [MCP](#-mcp-integration) · [Operations](#-production-operations)
