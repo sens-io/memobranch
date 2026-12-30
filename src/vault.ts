@@ -1,3 +1,4 @@
+import { checkMemory } from './project-check.js';
 import { handoff } from './handoff.js';
 import { checkReferences, openProject, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectSnapshot, type ProjectPage } from './git-project.js';
 import { memoryBranch } from './memory-branch.js';
@@ -528,11 +529,11 @@ export class MemoryVault {
     return { ...result.value, commit: result.commit };
   }
 
-  private async checkedProject(pages: ProjectPage[], options: SearchOptions) {
+  private async checkedProject(pages: ProjectPage[], options: SearchOptions, wiki = this.wikiEngine()) {
     const targets = new Set(pages.map(p => p.meta.id));
     const checked = [...pages];
     if (pages.some(p => p.meta.type === 'wiki-page' && (p.meta.links.length || Object.keys(p.meta.dependencies).length))) {
-      const byKey = new Map((await this.wikiEngine().referencePages(options)).map(p =>
+      const byKey = new Map((await wiki.referencePages(options)).map(p =>
         [p.meta.type === 'memory' ? 'legacy:' + p.meta.id : p.meta.key, p]));
       const seen = new Set(targets);
       for (const { meta } of checked) if (meta.type === 'wiki-page') {
@@ -1322,7 +1323,7 @@ export class MemoryVault {
     return this.rankedSearch(query, options, false);
   }
 
-  private async rankedSearch(query: string, options: SearchOptions, beforeFilter: boolean): Promise<SearchResult> {
+  private async rankedSearch(query: string, options: SearchOptions, beforeFilter: boolean, wiki?: WikiEngine): Promise<SearchResult> {
     this.assertInitialized();
     const config = await this.config();
     authorize(this.principal, 'read', { tenantId: config.tenantId });
@@ -1331,8 +1332,8 @@ export class MemoryVault {
     if (normalized.length > config.limits.maxQueryCharacters) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Search query exceeds the configured limit');
     const index = this.searchIndex(config);
     const result = await index.search(normalized, { ...options, principal: this.principal }, beforeFilter);
-    if (existsSync(join(this.root, 'wiki', 'pages'))) {
-      const wikiHits = await this.wikiEngine().search(normalized, beforeFilter ? { ...options, limit: Number.MAX_SAFE_INTEGER } : options);
+    if (wiki || existsSync(join(this.root, 'wiki', 'pages'))) {
+      const wikiHits = await (wiki ?? this.wikiEngine()).search(normalized, beforeFilter ? { ...options, limit: Number.MAX_SAFE_INTEGER } : options);
       const limit = beforeFilter ? Number.MAX_SAFE_INTEGER : Math.max(1, Math.min(options.limit ?? 8, config.limits.maxResults));
       result.hits = [...result.hits, ...wikiHits].sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit);
     }
@@ -1432,6 +1433,13 @@ export class MemoryVault {
     return this.executeRecall(query, options);
   }
 
+  async projectCheck(input: unknown) {
+    return this.settledRead(() => checkMemory(this, input, async plan => {
+      const wiki = await this.wikiEngine().proposedReads(plan);
+      return (query, options) => this.executeRecall(query, options, undefined, wiki);
+    }));
+  }
+
   async debugRecall(query: string, options: z.input<typeof debugOptions> = {}, previous?: unknown) {
     const parsed = debugOptions.safeParse(options);
     if (!parsed.success || typeof query !== 'string') throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid debug recall options');
@@ -1443,13 +1451,13 @@ export class MemoryVault {
     });
   }
 
-  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions?: RecallDecision[]): Promise<RecallResult> {
+  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions?: RecallDecision[], wiki?: WikiEngine): Promise<RecallResult> {
     const requested = options.maxCharacters ?? 12_000;
     if (!Number.isSafeInteger(requested) || requested < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Recall character budget must be a positive integer');
     return this.settledRead(async () => {
       const config = await this.config();
-      const hits = await this.recallRecords(query, options.adaptive || this.project ? { ...options, limit: config.limits.maxResults } : options);
-      const checked = await this.checkedProject(hits.map(item => item.document), options);
+      const hits = await this.recallRecords(query, options.adaptive || this.project ? { ...options, limit: config.limits.maxResults } : options, wiki);
+      const checked = await this.checkedProject(hits.map(item => item.document), options, wiki);
       const records = checked ? hits.filter(item => !checked.blocked.has(item.record.id)) : hits;
       const baseline = decisions ? new Map(records.map(item => [item.record.id, item.hit.score])) : undefined;
       let limited: typeof records = [];
@@ -1488,9 +1496,9 @@ export class MemoryVault {
   }
 
   /** Caller owns a settled read, so every selected record uses the same canonical snapshot. */
-  private async recallRecords(query: string, options: SearchOptions) {
-      const hits = (await this.rankedSearch(query, { ...options, includeCandidates: false, includeEvidence: false, expandLinks: false }, !!this.project)).hits;
-      const pages = new Map((await this.wikiEngine().recallPages(hits.filter(hit => hit.path.startsWith('wiki/pages/')).map(hit => hit.id), options)).map(page => [page.meta.id, page]));
+  private async recallRecords(query: string, options: SearchOptions, wiki?: WikiEngine) {
+      const hits = (await this.rankedSearch(query, { ...options, includeCandidates: false, includeEvidence: false, expandLinks: false }, !!this.project, wiki)).hits;
+      const pages = new Map((await (wiki ?? this.wikiEngine()).recallPages(hits.filter(hit => hit.path.startsWith('wiki/pages/')).map(hit => hit.id), options)).map(page => [page.meta.id, page]));
       const memories = new Map((await Promise.all(hits.filter(hit => !hit.path.startsWith('wiki/pages/')).map(hit => this.readDocument<MemoryMeta>(hit.path))))
         .filter(page => page.meta.type === 'memory' && page.meta.status === 'active'
           && (!page.meta.expiresAt || Date.parse(page.meta.expiresAt) > Date.now()) && factEffectiveAt(page.meta))

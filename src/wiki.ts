@@ -248,6 +248,25 @@ export class WikiEngine {
   }
 
   async preview(value: unknown): Promise<WikiPreview> {
+    return (await this.preparePreview(value)).preview;
+  }
+
+  /** In-memory read adapter, built only from a revalidated signed proposal. */
+  async proposedReads(value: unknown) {
+    const { prepared } = await this.preparePreview(value);
+    const overlay = new Map(prepared.map(page => [page.path, asDocument(page)]));
+    const engine = new WikiEngine({ ...this.port, read: async (directory, permission, selection) => {
+      if (permission !== 'read') fail('The preview only supports read operations');
+      const current = await this.port.read(directory, permission, selection);
+      if (directory !== 'wiki') return current;
+      const visible = prepared.filter(page => (page.meta.sensitivity !== 'secret' || selection?.includeSecret) &&
+        (page.meta.sensitivity !== 'sensitive' || selection?.includeSensitive));
+      return [...current.filter(doc => !overlay.has(doc.path)), ...visible.map(asDocument)];
+    } });
+    return engine;
+  }
+
+  private async preparePreview(value: unknown) {
     const plan = checked(wikiPlanSchema, value);
     const project = this.port.project ? await openProject(this.port.project) : undefined;
     if ((project || plan.project) && (!project || !plan.project || project.commit !== plan.project.commit || project.projectId !== plan.project.projectId)) projectError();
@@ -276,7 +295,7 @@ export class WikiEngine {
     if (plan.merge) assertMergeTime(plan.merge);
     if (plan.integration) assertWikiIntegrationTime(plan.integration);
     await project?.validate();
-    return { kind: plan.kind, pages, affectedPageKeys: pages.filter(page => page.operation !== 'unchanged').map(page => page.key) };
+    return { prepared, preview: { kind: plan.kind, pages, affectedPageKeys: pages.filter(page => page.operation !== 'unchanged').map(page => page.key) } };
   }
 
   async pageByKey(key: string, selection?: { includeSensitive?: boolean; includeSecret?: boolean }): Promise<Page> {

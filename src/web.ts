@@ -1,3 +1,4 @@
+import { projectCheckInput } from './project-check.js';
 import { handoffAction } from './handoff.js';
 import { projectAction } from './git-project.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -45,6 +46,7 @@ function route<T>(permission: Permission, schema: z.ZodType<T>, action: (vault: 
 
 const routes: Record<string, Route> = {
   handoff: route('read', handoffAction, (vault, request) => vault.handoff(request)),
+  'project-check': route('read', projectCheckInput, (vault, input) => vault.projectCheck(input)),
   'project-status': route('read', empty, vault => vault.projectStatus()),
   'project-review': route('review', projectAction, (vault, input) => vault.reviewProject(input)),
   recall: route('read', z.object({ query: text, maxCharacters: z.number().int().positive().optional() }).strict(),
@@ -276,7 +278,7 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
     try {
       const chunks: Buffer[] = [];
       let size = 0;
-      const maximum = ['apply', 'file', 'preview', 'experience-validate', 'shared-import-apply', 'integration-prepare'].includes(name) ? reviewRequestBytes : smallRequestBytes;
+      const maximum = ['apply', 'file', 'preview', 'project-check', 'experience-validate', 'shared-import-apply', 'integration-prepare'].includes(name) ? reviewRequestBytes : smallRequestBytes;
       for await (const chunk of req) {
         size += Buffer.byteLength(chunk);
         if (size > maximum) {

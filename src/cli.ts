@@ -373,6 +373,24 @@ async function main(): Promise<void> {
       else throw new Error('Use project status or project review --file FILE');
       return;
     }
+    case 'check-memory': {
+      const ci = flagBoolean(parsed,'ci');
+      try {
+        const suite = await readImportPreview(requiredFlag(parsed, 'file'));
+        const prior = flagString(parsed,'baseline'), proposal = flagString(parsed,'plan');
+        if (parsed.positionals.length || (parsed.flags.has('baseline') && !prior) || (parsed.flags.has('plan') && !proposal)) throw new Error('Expected local files');
+        const result = await vault.projectCheck({ suite, ...(prior && { baseline:await readImportPreview(prior) }),
+          ...(proposal && { plan:await readImportPreview(proposal,16 * 1_048_576) }) });
+        if (ci) print({ current:result.current, ...(result.proposed && { proposed:result.proposed }) });
+        else if (flagBoolean(parsed,'snapshot')) print(result.baseline);
+        else print(result);
+        if ((result.proposed ?? result.current).failed) process.exitCode = 1;
+      } catch (error) {
+        if (!ci) throw error;
+        print({ error:'Project checks unavailable' }); process.exitCode = 2;
+      }
+      return;
+    }
     case 'handoff': {
       const [action, id, ...rest] = parsed.positionals;
       if (action === 'save' && !id) {
@@ -944,6 +962,7 @@ Usage:
     Validation requires a trusted host library callback; export returns files as JSON, never installs or executes.
   amem memory at <ISO> [--key KEY] [--include-unknown] [--offset N] [--limit N]
   amem memory validity <memory-id> --from ISO|unknown --until ISO|unknown --expected-revision N --confirm
+  amem check-memory --file SUITE.json [--baseline SNAPSHOT.json] [--plan PLAN.json] [--ci | --snapshot]
   amem handoff save --file TASK.json --confirm | handoff list | handoff resume ID | handoff discard ID --confirm
   amem branch --file ACTION.json
   amem doctor | recover | reindex [--semantic] | maintenance

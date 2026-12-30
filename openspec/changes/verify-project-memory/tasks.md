@@ -5,7 +5,7 @@
 - [x] Save, select, verify, resume and remove private time-limited handoffs across authorized actors.
 
 ## 3. Check memory behavior
-- [ ] Run project cases, compare snapshots and inspect the impact of pending Wiki changes without applying them.
+- [x] Run project cases, compare snapshots and inspect the impact of pending Wiki changes without applying them.
 
 ## 4. Maintain knowledge
 - [ ] Group changes and affected questions, review differences, defer or dismiss, and prepare updates for human review.
