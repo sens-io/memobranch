@@ -71,6 +71,15 @@ export class WikiJobs {
     for (const scope of ceiling.scopes) authorize(this.port.principal, 'read', { scope, sensitivity: ceiling.maxSensitivity });
   }
 
+  private async recoverInterrupted(job: Job) {
+    if (job.status !== 'running' || live(job.claim?.pid)) return false;
+    finish(job, job.cancelRequested ? 'cancelled' : 'failed', {
+      code: job.cancelRequested ? 'OPERATION_CANCELLED' : 'DEPENDENCY_UNAVAILABLE', reason: 'worker-interrupted',
+    });
+    await this.store.write(job);
+    return true;
+  }
+
   // Call under the same writer lock as enqueue and retry. A stale ready
   // proposal does not prevent the operator from requesting new work.
   private async activeMaintenance(maintenance: Job['maintenance'], ids: string[], ceiling: WikiJobCeiling) {
@@ -82,6 +91,7 @@ export class WikiJobs {
       if (item.maintenance?.projectId !== maintenance.projectId || item.maintenance.commit !== maintenance.commit ||
           item.evidenceIds.join() !== sources || item.ceiling.maxSensitivity !== ceiling.maxSensitivity ||
           [...item.ceiling.scopes].sort().join() !== [...ceiling.scopes].sort().join()) continue;
+      if (await this.recoverInterrupted(item) || item.cancelRequested) continue;
       if (item.status === 'ready') {
         if (!item.plan) continue;
         try { await this.port.preview(item.plan, item.ceiling); }
@@ -310,10 +320,7 @@ export class WikiJobs {
       for (const candidate of await this.store.ids()) {
         let job;
         try { job = await this.owned(candidate, false); } catch (error) { if (error instanceof AgentMemoryError && error.code === 'NOT_FOUND') continue; throw error; }
-        if (job.status === 'running' && !live(job.claim?.pid)) {
-          finish(job, job.cancelRequested ? 'cancelled' : 'failed', { code: job.cancelRequested ? 'OPERATION_CANCELLED' : 'DEPENDENCY_UNAVAILABLE', reason: 'worker-interrupted' });
-          await this.store.write(job);
-        }
+        await this.recoverInterrupted(job);
         // Claim selection needs metadata, not every retained multi-megabyte plan.
         jobs.push({ ...job, plan: null });
       }

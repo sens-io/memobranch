@@ -1080,3 +1080,21 @@ test('inbox queue actions show the job and offer a reload when the next enqueue 
   button(root, '重读列表');
   assert.equal(calls, 2);
 });
+
+test('Web jobs UI: maintenance retry reveals the reused job from a cancelled-only view', async () => {
+  const cancelled = { ...task, id: 'wj-' + 'b'.repeat(32), status: 'cancelled', stage: 'finished' };
+  const other = { ...task, id: 'wj-' + 'c'.repeat(32) };
+  const ui = harness(request => request.operation === 'jobs-retry' ? success(task) : success([cancelled, task, other]));
+  const output = await ui.run('jobs()') as Element;
+  ui.app.append(output);
+  const filter = named(output, 'job-status');
+  filter.value = 'cancelled';
+  await filter.fire('change');
+  assert.ok(!output.textContent.includes(task.id));
+  await button(output, '重新排队').fire('click');
+  assert.ok(output.textContent.includes(task.id));
+  const notice = ui.run('notice.textContent') as string;
+  assert.ok(notice.includes(task.id));
+  assert.match(notice, /等待执行/);
+  assert.equal(ui.requests.filter(r => r.operation === 'jobs-run').length, 0);
+});

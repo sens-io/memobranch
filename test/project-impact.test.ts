@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { WikiJobStore } from '../src/wiki-job-store.js';
 import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
@@ -827,4 +829,55 @@ test('a changed subscription supported only by earlier paragraphs can prepare th
   await v.wikiApply(refreshed.plan);
   assert.equal((await list(v)).watches[0]?.changed, false);
   assert.ok((await v.recall('Atlas')).wikiPages.some((p) => p.id === wikiPageId('source:' + ev)));
+});
+
+test('maintenance retry never joins a stopping worker or an interrupted process', async (t) => {
+  const { vault, project, propose, fact, commit, capture, llm } = await projectFixture(t);
+  await vault.approve((await propose(4100)).id);
+  await commit('guide.md', fact(4200));
+  await capture();
+  const peer = new MemoryVault(vault.root, { project, masterKey });
+  const enqueue = { action: 'enqueue', ...handle((await list(vault)).groups[0]!), confirm: true };
+  const original = await vault.projectImpact(enqueue);
+  assert.equal(original.action, 'enqueue');
+  await vault.wikiCancelJob(original.job.id);
+  const active = await vault.projectImpact(enqueue);
+  assert.equal(active.action, 'enqueue');
+  const compile = llm.wiki;
+  let reused: string | undefined, retried: string | undefined;
+  llm.wiki = async <T>(op: Parameters<typeof compile>[0], data: object) => {
+    if (op === 'compile') {
+      reused = (await peer.wikiRetryJob(original.job.id)).id;
+      await peer.wikiCancelJob(active.job.id);
+      retried = (await peer.wikiRetryJob(original.job.id)).id;
+    }
+    return compile<T>(op, data);
+  };
+  assert.equal((await vault.wikiRunJob({ id: active.job.id }))?.status, 'cancelled');
+  assert.equal(reused, active.job.id);
+  assert.equal(retried, original.job.id);
+  assert.equal((await peer.wikiJob(original.job.id)).status, 'queued');
+
+  // A worker may exit between recording its claim and handing back a plan.
+  // Use the pid of a child we just reaped. No live process receives a signal.
+  const child = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(child.status, 0);
+  const store = new WikiJobStore(vault.root, vault.encryption);
+  const interrupted = (await store.read(original.job.id)) as { id: string; createdAt: string };
+  const saved = {
+    ...interrupted,
+    status: 'running',
+    stage: 'compiling',
+    attempts: 1,
+    claim: { token: randomUUID(), pid: child.pid },
+  };
+  await store.write(saved);
+  const fresh = await peer.projectImpact(enqueue);
+  assert.equal(fresh.action, 'enqueue');
+  assert.notEqual(fresh.job.id, original.job.id);
+  assert.equal(fresh.job.status, 'queued');
+  assert.equal((await peer.wikiJob(original.job.id)).error?.reason, 'worker-interrupted');
+  assert.equal((await peer.wikiRetryJob(original.job.id)).id, fresh.job.id);
+  llm.wiki = compile;
+  assert.equal((await vault.wikiRunJob({ id: fresh.job.id }))?.status, 'ready');
 });
