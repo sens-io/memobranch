@@ -549,7 +549,7 @@ async function merges(){
  });
  async function inspect(plan,attempt){
   proposal=null;approval.replaceChildren();const preview=await api('preview',{plan},attempt.signal);if(!attempt.live())return;
-  review.replaceChildren();const header=card('待批准的人工合并','下列是这次签名方案的完整影响。原始证据不会被改写；批准是另一项操作。');renderPlanPreview(header,preview);
+  review.replaceChildren();const header=card('待批准的人工合并','下列是这次签名方案的完整影响。原始证据不会被改写；批准是另一项操作。');renderPlanPreview(header,preview);if(can('review'))header.append(checksPanel(plan));
   const raw=el('details');raw.append(el('summary','','完整签名方案（包含明文，请勿随意分享）'),pretty(plan));header.append(raw);review.append(header);proposal=plan;
   if(can('review'))approval.append(button('批准并保存这次合并',()=>apply(plan),'primary'));
   else approval.append(el('p','muted','当前身份没有审核权限，不能批准。签名不授予额外权限。'));
@@ -651,7 +651,7 @@ async function jobs(){
   const live=()=>valid()&&dialog.isConnected;
   async function load(){
    approval.replaceChildren();content.replaceChildren(el('div','loading inline-loading','正在重新校验任务计划、来源和页面版本…'));
-   try{const data=await api('jobs-review',{id},controller.signal);if(!live())return;content.replaceChildren();renderPlanPreview(content,data.preview);
+   try{const data=await api('jobs-review',{id},controller.signal);if(!live())return;content.replaceChildren();renderPlanPreview(content,data.preview);if(can('review'))content.append(checksPanel(data.plan));
     const raw=el('details');raw.append(el('summary','','完整签名计划'),pretty(data.plan));content.append(raw);
     if(!can('review')){approval.append(el('p','','当前身份没有审核权限，不能应用计划。'));return;}
     const apply=button('批准并应用此任务计划',async()=>{

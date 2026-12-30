@@ -143,3 +143,85 @@ test('CLI CI returns aggregate-only outcomes, including failures. Web uses the s
   assert.equal(api.status,200,JSON.stringify(r));
   assert.equal(r.result.current.fixed,1);
 });
+
+test('CLI reads a real signed plan, reuses equivalent role settings and reports only aggregate CI failure',async t=>{
+  const { vault, root, env, capture }=await projectFixture(t);
+  const id=String((await capture()).meta.id);
+  const { plan }=await vault.wikiIngest({evidenceIds:[id]});
+  const suite=join(root,'cases.json'), file=join(root,'plan.json'), baseline=join(root,'before.json');
+  await writeFile(suite,JSON.stringify(one.suite));
+  await writeFile(file,JSON.stringify(plan));
+  const run=(options:object,...args:string[])=>spawnSync(process.execPath,[resolve('dist/cli.js'),'check-memory','--root',vault.root,'--file',suite,...args],
+    {encoding:'utf8',env:{...env,...options}});
+  const preview=run({},'--plan',file);
+  assert.equal(preview.status,0,preview.stderr);
+  const result=JSON.parse(preview.stdout);
+  assert.equal(result.current.failed,1);
+  assert.equal(result.proposed.failed,0);
+  await writeFile(file,JSON.stringify({duplicate:false,plan,commit:null}));
+  const wrapped=run({},'--plan',file,'--ci');
+  assert.equal(wrapped.status,0,wrapped.stderr);
+  assert.equal(JSON.parse(wrapped.stdout).proposed.fixed,1);
+  await writeFile(baseline,JSON.stringify(result.baseline));
+  const ci=run({AMEM_ALLOWED_SCOPES:'public,project',AMEM_ACTOR_NAME:'Local operator'},'--baseline',baseline,'--plan',file,'--ci');
+  assert.equal(ci.status,0,ci.stdout+ci.stderr);
+  assert.equal(JSON.parse(ci.stdout).proposed.fixed,1);
+  assert.doesNotMatch(ci.stdout+ci.stderr,/Atlas|4100|proof|answer|rows/);
+  const error=run({AMEM_ALLOWED_SCOPES:'typo'},'--ci');
+  assert.equal(error.status,2);
+  assert.deepEqual(JSON.parse(error.stdout),{error:'Project checks unavailable'});
+  assert.equal(error.stderr,'');
+  const large=request(Array.from({length:26},(_,i)=>({...check,id:String(i),required:Array(20).fill({text:'X'.repeat(1000)}),forbidden:Array(20).fill('Y'.repeat(1000))})));
+  const json=JSON.stringify(large.suite);
+  assert.ok(json.length>1_000_000);
+  await writeFile(suite,json);
+  const many=run({},'--ci');
+  assert.equal(many.status,1,many.stderr+many.stdout);
+  assert.equal(JSON.parse(many.stdout).current.failed,26);
+  assert.equal((await vault.recall('Atlas')).text,'');
+});
+
+test('repeat filing cannot give a previously approved answer new citations in a check preview',async t=>{
+  const { vault, capture, vaultHead }=await projectFixture(t);
+  const source=await capture();
+  await vault.wikiIngest({evidenceIds:[String(source.meta.id)],apply:true});
+  const answer=await vault.wikiQuery('Atlas');
+  await vault.wikiFile(answer,{title:'AtlasProbe',apply:true});
+  const extra=await vault.capture({scope:'project',sensitivity:'internal',content:'Unrelated note.',extract:false});
+  const candidate=await vault.propose({kind:'fact',key:'other',statement:'Other',confidence:1,explicit:true,
+    conditions:[],tags:[],scope:'project',sensitivity:'internal'},[extra.evidencePath]);
+  await vault.approve(candidate.id);
+  const {plan}=await vault.wikiFile(answer,{title:'AtlasProbe'});
+  const data=request([{id:'citation',query:'AtlasProbe',required:[{text:'4100',citations:[extra.evidenceId]}]}]);
+  const head=await vaultHead();
+  const receipt=await vault.projectCheck({...data,plan});
+  assert.equal(receipt.proposed?.fixed,0);
+  assert.equal(receipt.rows[0]?.proposed,'citation');
+  assert.deepEqual((await vault.wikiPreview(plan)).affectedPageKeys,[]);
+  await vault.wikiApply(plan);
+  assert.equal(await vaultHead(),head);
+  assert.equal((await vault.projectCheck(data)).rows[0]!.current,'citation');
+});
+
+test('archived questions and generated source lists are not claims. Only actual answer text counts',async t=>{
+  const { vault,capture }=await projectFixture(t);
+  const id=String((await capture()).meta.id);
+  await vault.wikiIngest({evidenceIds:[id],apply:true});
+  const answer=await vault.wikiQuery('AtlasProbe 是否为 4200？');
+  await vault.wikiFile(answer,{title:'Probe',apply:true});
+  const cases=['4200',answer.citations[0]!.id+' revision 1','4100'].map((text,i)=>({id:'test'+i,query:'AtlasProbe',required:[{text,citations:[id]}]}));
+  const r=await vault.projectCheck(request([...cases,{id:'missing',query:'AtlasProbe',maxCharacters:1,required:[{text:'absent'}]}]));
+  assert.deepEqual(r.rows.map(row=>row.current),['missing','missing','pass','missing']);
+});
+
+test('retained historical evidence cannot support a current required citation',async t=>{
+  const { vault,capture,propose,commit,fact }=await projectFixture(t);
+  const a=String((await capture()).meta.id);
+  const {memoryId}=await vault.approve((await propose(4100)).id);
+  const hash=await commit('guide.md',fact(4100)+'\n\nContacts.');
+  const b=String((await capture()).meta.id);
+  await vault.approve((await propose(4100)).id);
+  await vault.reviewProject({action:'review',id:memoryId,revision:2,sources:[{id:b}],commit:hash,confirm:true});
+  const r=await vault.projectCheck(request([a,b].map(id=>({id,query:'Atlas',required:[{text:'4100',citations:[id]}]}))));
+  assert.deepEqual(r.rows.map(row=>row.current),['citation','pass']);
+});

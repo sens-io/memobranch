@@ -37,16 +37,24 @@ type Suite = z.infer<typeof projectSuite>;
 
 function invalid(): never { throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid or incompatible project checks'); }
 const norm = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
-function evaluate(item: Suite['cases'][number], result: RecallResult): Outcome {
-  // Check the records actually packed for the caller. Generated citation blocks,
-  // paths and evidence IDs cannot satisfy a required claim.
-  const records = result.text ? result.text.split('\n\n').map(line => {
-    const page = JSON.parse(line) as RecallResult['wikiPages'][number];
-    const body = page.id.startsWith('wp-') ? page.body.split(generatedLinksMarker)[0]! :
+function evaluate(item: Suite['cases'][number], result: RecallResult, candidates: RecallResult['wikiPages']): Outcome {
+  // Test only actual claim text. Generated links, query text and citation
+  // metadata are still part of the visible payload for forbidden strings.
+  const selected = new Set([...result.memories, ...result.wikiPages].map(p => p.id));
+  const all = candidates.map(page => {
+    let body = page.id.startsWith('wp-') ? page.body.split(generatedLinksMarker)[0]! :
       page.body.replace(/^# [^\n]*\n\n/,'').split('\n\n## Applies when\n\n')[0]!;
-    return { body: norm(body), visible: norm([page.key,page.body,...page.conditions,...page.uncertainty].join(' ')),
-      citations: new Set(page.evidence.flatMap(path => path.match(/(ev-[a-f0-9]{12,64})\.md$/)?.[1] ?? [])) };
-  }) : [];
+    const analysis = '\n\n## Generated analysis\n\nGenerated analysis; not independent raw evidence.\n\n';
+    if (body.includes(analysis) && body.includes('\n\n## Cited revisions\n\n')) {
+      body = body.slice(body.indexOf(analysis) + analysis.length, body.lastIndexOf('\n\n## Generation\n\n'));
+    }
+    const history = new Set(result.project?.checks.find(c => c.id === page.id)?.sources
+      .filter(s => s.status !== 'current').map(s => s.id));
+    return { selected:selected.has(page.id), body:norm(body),
+      visible:norm([page.key,page.body,...page.conditions,...page.uncertainty].join(' ')),
+      citations:new Set(page.evidence.flatMap(path => path.match(/(ev-[a-f0-9]{12,64})\.md$/)?.[1] ?? []).filter(id => !history.has(id))) };
+  });
+  const records = all.filter(r => r.selected);
   if (item.forbidden.some(text => records.some(r => r.visible.includes(norm(text))))) return 'forbidden';
   if (item.expect !== 'answer') {
     if (records.length) return 'unexpected';
@@ -55,9 +63,11 @@ function evaluate(item: Suite['cases'][number], result: RecallResult): Outcome {
     return 'abstained';
   }
   for (const required of item.required) {
-    const matches = records.filter(r => r.body.includes(norm(required.text)));
-    if (!matches.length) return result.truncated ? 'budget' : 'missing';
-    if (!matches.some(r => required.citations.every(id => r.citations.has(id)))) return 'citation';
+    const matches = all.filter(r => r.body.includes(norm(required.text)));
+    if (!matches.length) return 'missing';
+    const cited = matches.filter(r => required.citations.every(id => r.citations.has(id)));
+    if (!cited.length) return 'citation';
+    if (!cited.some(r => r.selected)) return 'budget';
   }
   return 'pass';
 }
@@ -75,8 +85,8 @@ function summary(results: Outcome[], previous?: Outcome[]) {
     ...(previous && { fixed, regressions }) };
 }
 
-type Recall = (query: string, options: { limit: number; maxCharacters: number }) => Promise<RecallResult>;
-export async function checkMemory(vault: MemoryVault, input: unknown, preview: (plan: NonNullable<ProjectCheck['plan']>) => Promise<Recall>) {
+type Recall = (query: string, options: { limit: number; maxCharacters: number }) => Promise<{ result:RecallResult; candidates:RecallResult['wikiPages'] }>;
+export async function checkMemory(vault: MemoryVault, input: unknown, preview: (plan?: ProjectCheck['plan']) => Promise<Recall>) {
   const parsed = projectCheckInput.safeParse(input);
   if (!parsed.success) invalid();
   const { suite, plan, baseline: prior } = parsed.data;
@@ -87,23 +97,26 @@ export async function checkMemory(vault: MemoryVault, input: unknown, preview: (
   if (suite.commit && suite.commit !== selected.commit) projectError();
   const config = await vault.config();
   const signer = new WikiProof(vault.root);
-  const binding = sha256(stableWikiJson(['project-check-v1',selected.projectId,config.vaultId,config.tenantId,vault.principal,suite]));
+  const { id, scopes, permissions, maxSensitivity } = vault.principal;
+  const role = { id, scopes:[...new Set(scopes)].sort(), permissions:[...new Set(permissions)].sort(), maxSensitivity };
+  const binding = sha256(stableWikiJson(['project-check-v1',selected.projectId,config.vaultId,config.tenantId,role,suite]));
   const vaultCommit = (await vault.git.run(['rev-parse','HEAD'])).trim();
   if (prior) {
     if (prior.binding !== binding || prior.outcomes.length !== suite.cases.length) invalid();
     const { proof, ...payload } = prior;
     await signer.verify(payload, proof);
   }
+  const approved = await preview();
   const proposed = plan ? await preview(plan) : null;
   const current: Outcome[] = [], candidate: Outcome[] = [];
   const run = async (item:Suite['cases'][number], recall: Recall) => {
     throwIfCancelled();
-    const response = await recall(item.query,{limit:item.limit,maxCharacters:item.maxCharacters});
+    const {result:response,candidates} = await recall(item.query,{limit:item.limit,maxCharacters:item.maxCharacters});
     if (response.project?.commit !== selected.commit || response.project.mode !== 'enforce') projectError();
-    return evaluate(item,response);
+    return evaluate(item,response,candidates);
   };
   for (const item of suite.cases) {
-    current.push(await run(item, (query,options) => vault.recall(query,options)));
+    current.push(await run(item,approved));
     if (proposed) candidate.push(await run(item,proposed));
   }
   if (plan) await preview(plan);

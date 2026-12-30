@@ -376,11 +376,13 @@ async function main(): Promise<void> {
     case 'check-memory': {
       const ci = flagBoolean(parsed,'ci');
       try {
-        const suite = await readImportPreview(requiredFlag(parsed, 'file'));
+        const suite = await readImportPreview(requiredFlag(parsed, 'file'), 9 * 1_048_576);
         const prior = flagString(parsed,'baseline'), proposal = flagString(parsed,'plan');
         if (parsed.positionals.length || (parsed.flags.has('baseline') && !prior) || (parsed.flags.has('plan') && !proposal)) throw new Error('Expected local files');
+        const document = proposal ? await readImportPreview(proposal,9 * 1_048_576) : undefined;
+        const plan = document && typeof document === 'object' && 'plan' in document ? document.plan : document;
         const result = await vault.projectCheck({ suite, ...(prior && { baseline:await readImportPreview(prior) }),
-          ...(proposal && { plan:await readImportPreview(proposal,16 * 1_048_576) }) });
+          ...(proposal && { plan }) });
         if (ci) print({ current:result.current, ...(result.proposed && { proposed:result.proposed }) });
         else if (flagBoolean(parsed,'snapshot')) print(result.baseline);
         else print(result);
@@ -1010,6 +1012,11 @@ Wiki planning is not applied by default; catalog, rules, query, and lint do not 
 }
 
 main().catch((error: unknown) => {
+  const request = parseArgs(process.argv.slice(2));
+  if (request.command === 'check-memory' && flagBoolean(request,'ci')) {
+    print({ error:'Project checks unavailable' }); process.exitCode = 2;
+    return;
+  }
   const normalized = toAgentMemoryError(error);
   process.stderr.write(`${JSON.stringify(normalized.toJSON())}\n`);
   process.exitCode = normalized.exitCode;

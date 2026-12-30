@@ -16,7 +16,7 @@ function checksPanel(plan){
   if(epoch!==session||current!==generation)return;
   const input={suite:JSON.parse(values.suite)};
   if(values.baseline.trim())input.baseline=JSON.parse(values.baseline);
-  if(plan)input.plan=plan;else if(values.proposal?.trim())input.plan=JSON.parse(values.proposal);
+  if(plan)input.plan=plan;else if(values.proposal?.trim()){const doc=JSON.parse(values.proposal);input.plan=doc?.plan??doc;}
   const result=await api('project-check',input);
   if(epoch!==session||current!==generation||!out.isConnected)return;
   out.append(summary('当前知识',result.current));

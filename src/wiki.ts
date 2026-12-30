@@ -277,7 +277,10 @@ export class WikiEngine {
     await this.verify(plan, 'plan');
     this.assertConfig(state, plan.configHash);
     this.assertSnapshot(state, plan.snapshot);
-    const prepared = await this.prepare(state, plan, 'read');
+    // Refiling the same signed answer is an idempotent apply, even when
+    // unrelated knowledge arrived since the first filing.
+    const filed = plan.query && state.eligible.get(plan.query.key);
+    const prepared = filed && filed.meta.originHash === plan.query?.hash ? [filed] : await this.prepare(state, plan, 'read');
     const version = (page: Page): WikiReviewVersion => ({
       ...(page.meta.projectReview && { projectReview: page.meta.projectReview }),
       revision: page.meta.revision, body: page.body, status: page.meta.status,

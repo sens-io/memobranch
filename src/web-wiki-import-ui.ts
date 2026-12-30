@@ -99,7 +99,7 @@ async function wikiImports(){
   try{const result=await api('integration-prepare',values,attempt.signal);if(!attempt.live())return;const preview=await api('preview',{plan:result.plan},attempt.signal);if(!attempt.live())return;
    const before=card('本次使用的完整保留证据','这是已编译材料，不是独立核实的原始资料。');showArtifact(before,result.comparison.artifact);comparison.append(before);
    const local=card('当前本机目标',result.comparison.current?'现有页面及本机来源不会被静默覆盖。':'新建页面，当前没有同名目标。');if(result.comparison.current)local.append(pretty(result.comparison.current));comparison.append(local);
-   const changes=card('03 / 逐页检查整合修改','旧条件、冲突、更早期限和分类限制仍然保留。批准是另一项操作。');renderPlanPreview(changes,preview);const full=el('details');full.append(el('summary','','完整签名整合方案（含明文）'),pretty(result.plan));changes.append(full);review.append(changes);integrationPlan=result.plan;
+   const changes=card('03 / 逐页检查整合修改','旧条件、冲突、更早期限和分类限制仍然保留。批准是另一项操作。');renderPlanPreview(changes,preview);if(can('review'))changes.append(checksPanel(result.plan));const full=el('details');full.append(el('summary','','完整签名整合方案（含明文）'),pretty(result.plan));changes.append(full);review.append(changes);integrationPlan=result.plan;
    message(can('review')?'请逐页检查完整修改，勾选后再单独批准。':'方案已准备，当前身份没有审核权限，不能批准。');
   }catch(error){if(attempt.live()){clearIntegration();message(error.message+'；不能批准旧方案，请核对证据及实际目标修订。');}}finally{finish(attempt);}
  });

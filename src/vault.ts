@@ -1435,8 +1435,12 @@ export class MemoryVault {
 
   async projectCheck(input: unknown) {
     return this.settledRead(() => checkMemory(this, input, async plan => {
-      const wiki = await this.wikiEngine().proposedReads(plan);
-      return (query, options) => this.executeRecall(query, options, undefined, wiki);
+      const wiki = plan && await this.wikiEngine().proposedReads(plan);
+      return async (query, options) => {
+        const candidates: RecallResult['wikiPages'] = [];
+        const result = await this.executeRecall(query, options, undefined, wiki, candidates);
+        return { result, candidates };
+      };
     }));
   }
 
@@ -1451,7 +1455,7 @@ export class MemoryVault {
     });
   }
 
-  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions?: RecallDecision[], wiki?: WikiEngine): Promise<RecallResult> {
+  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions?: RecallDecision[], wiki?: WikiEngine, candidates?: RecallResult['wikiPages']): Promise<RecallResult> {
     const requested = options.maxCharacters ?? 12_000;
     if (!Number.isSafeInteger(requested) || requested < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Recall character budget must be a positive integer');
     return this.settledRead(async () => {
@@ -1473,6 +1477,7 @@ export class MemoryVault {
         if (!Number.isSafeInteger(limit) || limit < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid adaptive recall limit');
         limited = records.splice(Math.min(limit, config.limits.maxResults));
       } else if (this.project) limited = records.splice(Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
+      candidates?.push(...records.map(item => item.record));
       const packed = packContext(records.map(({ record }) => ({ id: record.id, section: 'retrieved', text: JSON.stringify(record) })),
         { ...options, maxCharacters: Math.min(requested, config.limits.maxContextCharacters) });
       const selected = new Set(packed.selected.map(block => block.id));
