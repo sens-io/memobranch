@@ -1,3 +1,4 @@
+import { fitReferenceText } from './git-project.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent';
 import type { Session, SessionEvent, SessionLogOffset } from '@deepseek-ai/dsh-session';
@@ -12,6 +13,7 @@ import type { MemoryVault } from './vault.js';
 export type AutomaticMemoryMode = 'off' | 'recall' | 'recall-and-capture';
 export interface AutomaticMemoryOptions {
   mode: AutomaticMemoryMode;
+  detail?:import('./context-layers.js').ContextDetail;
   scope: Scope;
   sensitivity: Sensitivity;
   limit: number;
@@ -54,16 +56,19 @@ export function registerAutomaticMemory(ctx: Context, vault: MemoryVault, princi
     let text: string;
     const combined = combineSignals(context.signal ? [context.signal, signalFor(agent.session)] : [signalFor(agent.session)]);
     try {
+      const warning = 'Check changed project references against the current checkout.\n';
       const recalled = await run(combined.signal, () => vault.recall(query, {
-        limit: options.limit, maxCharacters: Math.max(1, options.maxContextCharacters - INTRODUCTION.length),
+        detail:options.detail,limit: options.limit, projectWarningCharacters:warning.length, maxCharacters: Math.max(1, options.maxContextCharacters - INTRODUCTION.length),
         includeSensitive: false, includeSecret: false, semantic: false,
       }));
-      text = `${INTRODUCTION}${recalled.text || 'No matching approved records fit the allowed budget.'}`;
+      const caution = recalled.project?.checks.some(c => c.status !== 'current') ? warning : '';
+      text = fitReferenceText(recalled.text, options.maxContextCharacters, INTRODUCTION, caution)
+        || INTRODUCTION + 'No matching approved records fit the allowed budget.';
     } catch (error) {
       if (error instanceof AgentMemoryError && error.code === 'OPERATION_CANCELLED') throw error;
       text = 'MemoBranch automatic recall is unavailable for this request. Do not infer any remembered facts.';
     } finally { combined.dispose(); }
-    return attachContext(result, text);
+    return attachContext(result, text.length <= options.maxContextCharacters ? text : '');
   });
 
   if (options.mode !== 'recall-and-capture' || !allowed('write')) return;

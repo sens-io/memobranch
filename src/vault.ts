@@ -1,3 +1,10 @@
+import { exchangeDirectory, type BundleDirectoryAction } from './wiki-bundle-directory.js';
+import { wikiBundle } from './wiki-bundle.js';
+import { activeNow, contextBlock, contextSummary, currentDetail, expansionSchema, recordOf, referenceFor, referenceId, unavailable as missingReference } from './context-layers.js';
+import { projectImpact } from './project-impact.js';
+import { checkMemory, type CheckCandidates } from './project-check.js';
+import { handoff } from './handoff.js';
+import { checkReferences, openProject, overlappingReferences, projectAction, projectChecks, projectError, projectNotice, sourceBody, type GitProject, type ProjectReport, type ProjectSnapshot, type ProjectPage } from './git-project.js';
 import { memoryBranch } from './memory-branch.js';
 import { inspectGraph, graphInput } from './wiki-graph.js';
 import { inspectRecall, debugOptions, type RecallDecision } from './recall-debug.js';
@@ -15,7 +22,7 @@ import { EncryptionManager, isEncryptedEnvelope, type EncryptedEnvelopeMeta } fr
 import { AgentMemoryError } from './errors.js';
 import { asEvidenceDocument, evidenceDigest, evidenceDigestVersion, pdfEvidenceDigest, processedPdfEvidenceDigest, wikiImportEvidenceDigest } from './evidence.js';
 import { assertPdfEvidence } from './pdf-evidence.js';
-import { assertFactValidity, effectiveTimestamp, factEffectiveAt, factValidityConditions, factValidityFields, type MemoriesAtOptions, type MemoryValidityUpdate } from './effective-time.js';
+import { assertFactValidity, effectiveTimestamp, factEffectiveAt, factValidityConditions, type MemoriesAtOptions, type MemoryValidityUpdate } from './effective-time.js';
 import { GitStore, validateRemote, type RemoteStatus } from './git-store.js';
 import { LlmClient } from './llm.js';
 import { extractMarkdownLinks, parseMarkdown, serializeMarkdown } from './markdown.js';
@@ -42,19 +49,20 @@ import type {
 import { scopes, sensitivities } from './types.js';
 import { nowIso, resolveInside, sha256, shortId, slugify, unique, withFileLock, writeText } from './utils.js';
 import { WikiJobs, invalidateWikiJobPlans, type WikiJobCeiling, type WikiJobInput, type WikiJobRunOptions } from './wiki-jobs.js';
-import { defaultWikiInstructions, defaultWikiPurpose, WikiEngine, renderPublicWikiCatalog } from './wiki.js';
+import { defaultWikiInstructions, defaultWikiPurpose, generatedLinksMarker, WikiEngine, renderPublicWikiCatalog } from './wiki.js';
 import { stableWikiJson, WikiProof } from './wiki-proof.js';
 import { ExperienceEngine, type ExperienceTraceInput, type ExperiencePrepareOptions, type ExperiencePlan, type ExperienceSuite, type ExperienceRunner, type ExperienceSelection } from './experience.js';
 import { AvailabilityEngine, type AvailabilityObserveOptions, type AvailabilityAtOptions, type AvailabilitySnapshot } from './knowledge-availability.js';
 import type { WikiPageMeta } from './wiki-types.js';
 import { assertSnapshotPath, snapshotOptions, snapshotReader, type WikiSnapshot, type WikiSnapshotOptions, type WikiDatedSnapshotOptions, type WikiSnapshotSupport } from './wiki-snapshot.js';
-import { builtinWikiRuleId, wikiPlanSchema } from './wiki-schema.js';
+import { builtinWikiRuleId, sourcePageEvidence, wikiPlanSchema } from './wiki-schema.js';
 import { assertMergeTime, mergeOptionsSchema, type WikiMergeOptions } from './wiki-merge.js';
 import { assertWikiIntegrationTime, wikiIntegrationOptionsSchema, type WikiIntegrationOptions } from './wiki-integration.js';
 import { reviewDiff } from './review-diff.js';
 import { assertWikiImportTime, isWikiImportUri, readWikiImportArtifact, wikiImportRestrictions } from './wiki-import-artifact.js';
 
 export interface MemoryVaultOptions {
+  project?: GitProject;
   /** @internal Do not inherit Git paths or user configuration in a disposable demo. */
   isolatedGit?: boolean;
   llm?: LlmClient;
@@ -89,9 +97,11 @@ export interface ConsolidationResult {
 }
 
 export interface RecallResult {
+  diagnostic?: ReturnType<typeof contextSummary>;
+  project?: ProjectReport;
   text: string;
   memories: SearchHit[];
-  wikiPages: Array<{ key: string; id: string; path: string; revision: number; body: string; conditions: string[]; uncertainty: string[]; evidence: string[]; validFrom?: string; validUntil?: string }>;
+  wikiPages: Array<{ key: string; id: string; path: string; revision: number; body: string; conditions: string[]; uncertainty: string[]; evidence: string[]; validFrom?: string; validUntil?: string; expiresAt?: string }>;
   truncated: boolean;
   budget?: ContextBudgetReport;
 }
@@ -108,6 +118,7 @@ interface ErasureIntent {
 }
 
 export class MemoryVault {
+  readonly project: GitProject | undefined;
   readonly root: string;
   readonly git: GitStore;
   readonly llm: LlmClient;
@@ -122,6 +133,7 @@ export class MemoryVault {
 
   private wikiEngine(readSnapshot = <T>(permission: Permission, action: () => Promise<T>) => this.settledRead(action, permission)): WikiEngine {
     return new WikiEngine({
+      project: this.project,
       principal: this.principal,
       llm: this.llm,
       config: () => this.config(),
@@ -131,15 +143,25 @@ export class MemoryVault {
       catalogMatches: () => this.wikiCatalogMatches(),
       sign: (value) => new WikiProof(this.root).sign(value),
       verify: (value, proof) => new WikiProof(this.root).verify(value, proof),
-      write: (document) => this.writeDocument(document),
+      write: (document, ordinaryOnly) => this.writeDocument(document, ordinaryOnly),
       log: async (operation, pageIds) => {
         const parentCommit = (await this.git.run(['rev-parse', 'HEAD'])).trim();
         // Opaque identities only: this globally visible journal must not expose logical keys.
         await this.appendManaged('log.md', `\n<!-- wiki-event ${JSON.stringify({ version: 1, at: nowIso(), operation, actor: safeLogToken(this.principal.id), pageIds, parentCommit })} -->\n`);
       },
-      mutate: (permission, operation, action, validateBeforeCommit, noCommitIf) => this.withMutation(permission, this.principal, operation, `wiki: ${operation}`, action,
-        undefined, { ...(validateBeforeCommit ? { validateBeforeCommit } : {}), ...(noCommitIf ? { noCommitIf } : {}) }),
+      mutate: (permission, operation, action, validateBeforeCommit, noCommitIf, revalidateBeforeCommit) => this.withMutation(permission, this.principal, operation, `wiki: ${operation}`, action,
+        undefined, { ...(revalidateBeforeCommit ? { revalidateBeforeCommit } : {}), ...(validateBeforeCommit ? { validateBeforeCommit } : {}), ...(noCommitIf ? { noCommitIf } : {}) }),
     });
+  }
+
+  async wikiBundleDirectory(input: BundleDirectoryAction) {
+    return exchangeDirectory(this, input, (args, destination, publish) =>
+      wikiBundle(this, this.wikiEngine(), args, (options,guard)=>this.captureGuarded(options,guard), destination, publish));
+  }
+
+  async wikiBundle(input: unknown, assertFits?: (value: unknown) => void) {
+    return wikiBundle(this, this.wikiEngine(), input, (options,guard)=>this.captureGuarded(options,guard),
+      'memory', undefined, assertFits);
   }
 
   async wikiCatalog() { return this.wikiEngine().catalog(); }
@@ -378,6 +400,246 @@ export class MemoryVault {
     }
     return result;
   }
+  // A matching key in an unrelated, explicitly identified repository is
+  // independent. Legacy, mixed or local evidence keeps global semantics.
+  private async matchingMemories(candidate: Pick<CandidateMeta, 'scope' | 'kind' | 'key' | 'evidence'>, pages: ProjectPage[],
+      evidence?: Map<string, MarkdownDocument<EvidenceMeta>>) {
+    const matching: MarkdownDocument<MemoryMeta>[] = [];
+    const project = async (paths: string[]) => {
+      const repos = new Set<string>();
+      for (const path of paths) {
+        const doc = evidence ? evidence.get(path) : await this.readDocument<EvidenceMeta>(path, 'review');
+        const uri = doc?.meta.sourceUri;
+        if (!uri?.startsWith('git+file:') || !/\?project=[a-f0-9]{64}$/.test(uri)) return undefined;
+        repos.add(uri.slice(-64));
+      }
+      return repos.size === 1 ? [...repos][0] : undefined;
+    };
+    const current = await project(candidate.evidence);
+    for (const page of pages) {
+      const m = page.meta;
+      if (m.type !== 'memory' || !['active','conflicted'].includes(m.status) || m.scope !== candidate.scope ||
+          m.kind !== candidate.kind || normalizeKey(m.key) !== normalizeKey(candidate.key)) continue;
+      if (current) {
+        const previous = m.projectReview?.projectId ?? await project(m.evidence);
+        if (previous && current !== previous) continue;
+      }
+      matching.push(page as MarkdownDocument<MemoryMeta>);
+    }
+    return matching;
+  }
+
+  private async versionChoice(meta: CandidateMeta, pages: ProjectPage[], evidence: Map<string, MarkdownDocument<EvidenceMeta>>, snapshot: ProjectSnapshot) {
+    const refs = (paths: string[]) => paths.map(p => evidence.get(p)).filter((s): s is MarkdownDocument<EvidenceMeta> =>
+      !!s?.meta.sourceUri?.startsWith('git+file:'));
+    const sources = refs(meta.evidence);
+    if (meta.evidence.some(p => !evidence.has(p)) || sources.length !== 1 ||
+        await snapshot.text(sources[0]!.meta.sourceUri!) !== sourceBody(sources[0]!)) return;
+    const path = snapshot.path(sources[0]!.meta.sourceUri!);
+    const previous = [];
+    for (const old of await this.matchingMemories(meta, pages, evidence)) {
+      const prior = refs(old.meta.evidence);
+      const ended = intervalEnded(old.meta);
+      if (ended && old.meta.projectReview) continue;
+      if (old.meta.status !== 'active' || !prior.length || (!ended && prior.length !== 1 && !old.meta.projectReview) ||
+          !path || prior.some(s => snapshot.path(s.meta.sourceUri!) !== path) ||
+          (!ended && !['changed','historical'].includes((await checkReferences(old.meta, evidence, snapshot))?.status ?? ''))) return;
+      previous.push({ old, id: prior[0]!.meta.id, ended });
+    }
+    return { id: sources[0]!.meta.id, previous };
+  }
+
+  private async hasCurrentAlternative(meta: MemoryMeta, pages: ProjectPage[], evidence: Map<string, MarkdownDocument<EvidenceMeta>>,
+      project: ProjectSnapshot) {
+    for (const { meta: other } of await this.matchingMemories(meta, pages, evidence)) {
+      if (other.id === meta.id || intervalEnded(other)) continue;
+      const status = (await checkReferences(other, evidence, project))?.status;
+      if (!status || status === 'current' || overlappingReferences(meta, other, evidence, project)) return true;
+    }
+    return false;
+  }
+
+  /** An explicit review can extend one conclusion to one more version of
+   * the same file. Neither an unsynced blob nor a second document qualifies. */
+  private async alternateVersion(page: ProjectPage, pages: ProjectPage[], evidence: Map<string, MarkdownDocument<EvidenceMeta>>,
+      byDigest: Map<string, MarkdownDocument<EvidenceMeta>>, project: ProjectSnapshot) {
+    const m = page.meta;
+    if (!activeNow(page) || m.projectReview?.historical || m.projectReview?.either ||
+        m.evidence.some(p => !evidence.has(p))) return;
+    const git = m.evidence.map(p => evidence.get(p)!).filter(s => s.meta.sourceUri?.startsWith('git+file:'));
+    const prior = m.projectReview ? git.filter(s => m.projectReview!.sources.some(r => r.id === s.meta.id)) : git;
+    const source = prior[0], uri = source?.meta.sourceUri;
+    if (!source || prior.length !== 1 || !uri?.endsWith(project.tag) || git.some(s => s.meta.sourceUri !== uri) ||
+        (await checkReferences(m, evidence, project))?.status !== 'changed') return;
+    const current = await project.text(uri);
+    if (!current) return;
+    const next = byDigest.get(evidenceDigest(source.meta.scope, source.meta.sensitivity, uri, current));
+    if (!next || next.meta.sourceUri !== uri || sourceBody(next) !== current || next.meta.id === source.meta.id ||
+        (!m.evidence.includes(next.path) && m.evidence.length >= 100)) return;
+    const projectReview = { projectId: project.projectId, commit: project.commit, historical: false, either: true as const,
+      sources: [{ id: source.meta.id }, { id: next.meta.id }] };
+    if (m.type === 'memory' && await this.hasCurrentAlternative({ ...m, projectReview, evidence: unique([...m.evidence, next.path]) }, pages, evidence, project)) return;
+    return { from: source.meta.id, to: next.meta.id, next };
+  }
+
+  async projectStatus() {
+    return this.settledRead(async () => {
+      if (!this.project) return { configured: false as const };
+      const snapshot = await openProject(this.project);
+      const pages = await this.wikiEngine().referencePages({});
+      const evidence = await this.readDirectory<EvidenceMeta>('evidence', 'read', {});
+      const byPath = new Map(evidence.map(e => [e.path, e]));
+      const { report } = await projectChecks(this.project, pages, byPath, snapshot);
+      const candidates: string[] = [];
+      const alternatives = new Map<string, { from: string; to: string }>();
+      if (this.principal.permissions.some(p => p === 'admin' || p === 'review')) {
+        const ordinary = await this.readDirectory<MemoryMeta>('wiki', 'read', {});
+        const changed = new Set(report.checks.filter(c => c.status === 'changed').map(c => c.id));
+        const byDigest = new Map(evidence.map(e => [e.meta.sha256, e]));
+        for (const page of pages) if (changed.has(page.meta.id)) {
+          const option = await this.alternateVersion(page, ordinary, byPath, byDigest, snapshot);
+          if (option) alternatives.set(page.meta.id, { from: option.from, to: option.to });
+        }
+        for (const { meta } of await this.readDirectory<CandidateMeta>('candidates', 'read', {})) {
+          if (meta.status !== 'pending') continue;
+          if (await this.versionChoice(meta, ordinary, byPath, snapshot)) candidates.push(meta.id);
+        }
+      }
+      await snapshot.validate();
+      const titles = new Map(pages.map(({ meta }) => [meta.id, { title: meta.type === 'memory' ? meta.key : meta.title,
+        ...(alternatives.has(meta.id) && { alternate: alternatives.get(meta.id)! }),
+        ...(meta.projectReview?.either && { either: true }),
+        reviewable: meta.status === 'active' && meta.evidence.every(path => {
+          const uri = byPath.get(path)?.meta.sourceUri;
+          return !uri?.startsWith('git+file:') || !!snapshot.path(uri);
+        }) }]));
+      return { configured: true as const, candidates, ...report, checks: report.checks.map(item => ({ ...item, ...titles.get(item.id) })) };
+    });
+  }
+
+  /** Review is local and explicit. A new version must demonstrably differ from the
+   * other live versions of the same key at the same source location. */
+  async reviewProject(input: unknown) {
+    const parsed = projectAction.safeParse(input);
+    if (!parsed.success || !this.project) projectError();
+    const action = parsed.data, identity = stableWikiJson(this.principal);
+    authorize(this.principal, 'read');
+    authorize(this.principal, 'review');
+    const project = await openProject(this.project);
+    if (action.commit !== project.commit) projectError();
+    let reviewed: ProjectPage | undefined;
+    const result = await this.withMutation('review', this.principal, 'project-review', 'memory: review project references', async () => {
+      const evidence = new Map((await this.readDirectory<EvidenceMeta>('evidence', 'read', {})).map(e => [e.path, e]));
+      const gitSources = (paths: string[]) => {
+        const sources = paths.map(path => evidence.get(path) ?? projectError());
+        for (const source of sources) authorize(this.principal, 'review', source.meta);
+        return sources.filter(s => s.meta.sourceUri?.startsWith('git+file:'));
+      };
+      const base = { projectId: project.projectId, commit: project.commit, historical: false };
+      const pages = (await this.readDirectory<MemoryMeta | WikiPageMeta>('wiki', 'read', {}))
+        .filter(p => (p.meta.type === 'memory' || p.meta.type === 'wiki-page') && ['active','conflicted'].includes(p.meta.status));
+      if (action.action === 'review' || action.action === 'both') {
+        const page = pages.find(p => p.meta.id === action.id && p.meta.status === 'active') ?? projectError();
+        const meta = page.meta;
+        authorize(this.principal, 'review', meta);
+        const git = gitSources(meta.evidence);
+        if (meta.revision !== action.revision || git.some(s => !project.path(s.meta.sourceUri!))) projectError();
+        if (action.action === 'both') {
+          const eligible = await this.wikiEngine().referencePages({});
+          if (!eligible.some(p => p.meta.id === meta.id)) projectError();
+          const byDigest = new Map([...evidence.values()].map(e => [e.meta.sha256, e]));
+          const choice = await this.alternateVersion(page, pages, evidence, byDigest, project) ?? projectError();
+          if (action.from !== choice.from || action.to !== choice.to) projectError();
+          authorize(this.principal, 'review', choice.next.meta);
+          const path = choice.next.path;
+          if (!meta.evidence.includes(path)) {
+            meta.evidence = [...meta.evidence, path].sort();
+            if (meta.type === 'memory') {
+              page.body += '\n- [' + basename(path) + '](' + relativeLink(page.path, path) + ')';
+            } else {
+              const start = generatedLinksMarker + '\n\n## Source evidence\n\n';
+              const at = page.body.indexOf(start);
+              const end = page.body.indexOf('\n\n## Related pages\n\n', at + start.length);
+              if (at < 0 || end < 0) projectError();
+              const links = meta.evidence.map(p => '- [' + basename(p, '.md') + '](' + relativeLink(page.path, p) + ')');
+              page.body = page.body.slice(0, at + start.length) + links.join('\n') + page.body.slice(end);
+            }
+            if (page.body.length > (await this.config()).limits.maxContentCharacters) projectError();
+          }
+          meta.projectReview = { ...base, either: true, sources: [{ id: action.from }, { id: action.to }] };
+          reviewed = page;
+        } else {
+          if (action.sources.some(s => !git.some(g => g.meta.id === s.id))) projectError();
+          meta.projectReview = { ...base, sources: action.sources, historical: action.historical };
+          if (meta.type === 'memory' && !action.historical && await this.hasCurrentAlternative(meta, pages, evidence, project)) projectError();
+        }
+        const expected = meta.projectReview.historical ? 'historical' : 'current';
+        if ((await checkReferences(meta, evidence, project))?.status !== expected) projectError();
+        meta.revision++;
+        meta.updatedAt = nowIso();
+        assertManagedDocument(page as unknown as MarkdownDocument<Record<string, unknown>>);
+        await this.writeDocument(page);
+        await this.appendLog('project-review', this.principal, safeLogToken(meta.id));
+        return { id: meta.id, revision: meta.revision };
+      }
+      const candidate = (await this.readDirectory<CandidateMeta>('candidates', 'read', {}))
+        .find(c => c.meta.id === action.candidate && c.meta.status === 'pending') ?? projectError();
+      authorize(this.principal, 'review', candidate.meta);
+      gitSources(candidate.meta.evidence);
+      const choice = await this.versionChoice(candidate.meta, pages, evidence, project) ?? projectError();
+      const review = { ...base, sources: [{ id: choice.id }] };
+      for (const { old, id, ended } of choice.previous) {
+        const m = old.meta;
+        authorize(this.principal, 'review', m);
+        gitSources(m.evidence);
+        if (!m.projectReview) {
+          // Extending a retired, previously unversioned record must not
+          // silently revive it alongside this newly approved version.
+          m.projectReview = { ...base, historical: ended, sources: [{ id }] };
+          m.revision++; m.updatedAt = nowIso();
+          await this.writeDocument(old);
+        }
+      }
+      const created = await this.promoteCandidate(candidate, [], true);
+      created.meta.projectReview = review;
+      await this.writeDocument(created);
+      await this.appendLog('project-approve', this.principal, safeLogToken(created.meta.id));
+      return { id: created.meta.id, revision: created.meta.revision };
+    }, undefined, { revalidateBeforeCommit: project.validate, validateBeforeCommit: () => {
+      if (identity !== stableWikiJson(this.principal) || (reviewed && !activeNow(reviewed))) projectError();
+    } });
+    return { ...result.value, commit: result.commit };
+  }
+
+  private async checkedProject(pages: ProjectPage[], options: SearchOptions, wiki = this.wikiEngine(), strict = false) {
+    const targets = new Set(pages.map(p => p.meta.id));
+    const checked = [...pages];
+    if (pages.some(p => p.meta.type === 'wiki-page' && (p.meta.links.length || Object.keys(p.meta.dependencies).length))) {
+      const byKey = new Map((await wiki.referencePages(options)).map(p =>
+        [p.meta.type === 'memory' ? 'legacy:' + p.meta.id : p.meta.key, p]));
+      const seen = new Set(targets);
+      for (const { meta } of checked) if (meta.type === 'wiki-page') {
+        for (const key of [...meta.links, ...Object.keys(meta.dependencies)]) {
+          const page = byKey.get(key) ?? projectError();
+          if (!seen.has(page.meta.id)) { seen.add(page.meta.id); checked.push(page); }
+        }
+      }
+    }
+    if (!this.project && !checked.some(p => p.meta.projectReview)) return undefined;
+    const evidence = new Map<string, MarkdownDocument<EvidenceMeta>>();
+    for (const path of unique(checked.flatMap(p => p.meta.evidence))) {
+      evidence.set(path, await this.readDocument<EvidenceMeta>(path, 'read', options));
+    }
+    const project = strict && this.project ? { ...this.project, mode:'enforce' as const } : this.project;
+    const result = await projectChecks(project, checked, evidence);
+    result.report.checks = result.report.checks.filter(c => targets.has(c.id));
+    return { ...result, evidence };
+  }
+
+  async handoff(input: unknown) {
+    return handoff(this, input, id => this.experienceEngine().validationSummary(id));
+  }
+
   async memoryBranch(input: unknown) {
     return memoryBranch(this, this.encryption, input, action => this.settledRead(action),
       (plan, check) => this.wikiEngine().apply(plan, check));
@@ -387,7 +649,7 @@ export class MemoryVault {
     const bound = async (ceiling: WikiJobCeiling, review = false) => {
       const config = await this.config();
       if (review) for (const scope of ceiling.scopes) authorize(this.principal, 'review', { tenantId: config.tenantId, scope, sensitivity: ceiling.maxSensitivity });
-      return new MemoryVault(this.root, { llm: this.llm, isolatedGit: this.git.isolated, ...(this.journalKey === undefined ? {} : { masterKey: this.journalKey }),
+      return new MemoryVault(this.root, { ...(this.project ? { project: this.project } : {}), llm: this.llm, isolatedGit: this.git.isolated, ...(this.journalKey === undefined ? {} : { masterKey: this.journalKey }),
         principal: { id: this.principal.id, name: this.principal.name, tenantId: config.tenantId,
           ...(this.principal.email === undefined ? {} : { email: this.principal.email }),
           permissions: review ? ['read', 'review'] : ['read', 'write'], scopes: [...ceiling.scopes], maxSensitivity: ceiling.maxSensitivity } });
@@ -409,7 +671,16 @@ export class MemoryVault {
         const available = new Set(records.filter(record => record.meta.type === 'evidence').map(record => record.meta.id));
         if (ids.some(id => !available.has(id))) throw new AgentMemoryError('NOT_FOUND', 'Wiki job source is unavailable');
       },
-      compile: async (input, ceiling) => (await bound(ceiling)).wikiIngest({ ...input, apply: false }),
+      compile: async (input, ceiling, maintenance) => {
+        const restricted = await bound(ceiling);
+        if (!maintenance) return restricted.wikiIngest({ ...input, apply: false });
+        if (!restricted.project) projectError();
+        const project = await openProject(restricted.project);
+        if (project.projectId !== maintenance.projectId || project.commit !== maintenance.commit) projectError();
+        const result = await restricted.wikiEngine().ingest(input, true);
+        await project.validate();
+        return result;
+      },
       preview: async (plan, ceiling) => {
         const restricted = await bound(ceiling);
         // Jobs already hold this instance's settled read. Reuse that real
@@ -442,7 +713,7 @@ export class MemoryVault {
         || typeof instruction !== 'string' || !instruction.trim() || instruction.length > config.limits.maxContentCharacters) {
       throw new AgentMemoryError('VALIDATION_FAILED', 'A current Wiki key and bounded correction instruction are required');
     }
-    const target = await this.settledRead(() => this.wikiEngine().pageByKey(key));
+    const target = await this.settledRead(() => this.wikiEngine().correctionTarget(key));
     if (options.expectedRevision !== undefined && (!Number.isSafeInteger(options.expectedRevision)
       || options.expectedRevision < 1 || target.meta.revision !== options.expectedRevision)) {
       throw new AgentMemoryError('VALIDATION_FAILED', 'Wiki correction target changed; reload its current revision');
@@ -463,6 +734,7 @@ export class MemoryVault {
   constructor(root = process.cwd(), options: MemoryVaultOptions | LlmClient = {}) {
     this.root = resolve(root);
     const normalized = options instanceof LlmClient ? { llm: options } : options;
+    this.project = normalized.project && Object.freeze({ ...normalized.project });
     this.llm = normalized.llm ?? new LlmClient();
     this.principal = normalized.principal ?? localAdminPrincipal();
     this.git = new GitStore(this.root, normalized.isolatedGit);
@@ -650,7 +922,7 @@ export class MemoryVault {
     return this.captureGuarded({ ...options, extract: false }, { ...guard, reuseExistingWithoutCommit: true });
   }
 
-  private async captureGuarded(options: CaptureOptions, guard?: { revalidate(): Promise<void>; validate(): void; reuseExistingWithoutCommit?: boolean; allowWikiImport?: boolean }): Promise<CaptureResult> {
+  private async captureGuarded(options: CaptureOptions, guard?: { revalidate(): Promise<void>; validate(): void; reuseExistingWithoutCommit?: boolean; allowWikiImport?: boolean; committed?(id: string, commit: string | null): void }): Promise<CaptureResult> {
     this.assertInitialized();
     const config = await this.config();
     const content = options.content.trim();
@@ -692,6 +964,7 @@ export class MemoryVault {
       await this.appendLog('capture', actor, `${evidenceId} (${scope}/${sensitivity})`);
       return { evidence, duplicate: false };
     }, undefined, guard ? { revalidateBeforeCommit: guard.revalidate, validateBeforeCommit: guard.validate,
+      onCommitted: commit => guard.committed?.(evidenceId, commit),
       ...(guard.reuseExistingWithoutCommit ? { noCommitIf: value => value.duplicate } : {}) } : {});
 
     let candidates: Array<{ id: string; path: string }> = [];
@@ -721,6 +994,7 @@ export class MemoryVault {
   private experienceEngine(): ExperienceEngine {
     const proof = new WikiProof(this.root);
     return new ExperienceEngine({
+      project: this.project,
       principal: this.principal,
       config: () => this.config(),
       read: action => this.settledRead(action),
@@ -770,8 +1044,12 @@ export class MemoryVault {
     return this.experienceEngine().prepare(options);
   }
 
+  async experienceInspect(validationId: string, options: ExperienceSelection = {}) {
+    return this.experienceEngine().inspect(validationId, options);
+  }
+
   async experienceValidate(plan: ExperiencePlan, suite: ExperienceSuite, runner: ExperienceRunner,
-    options: ExperienceSelection & { signal?: AbortSignal; timeoutMs?: number } = {}) {
+    options: ExperienceSelection & { signal?: AbortSignal; timeoutMs?: number; previousValidationId?: string } = {}) {
     return this.experienceEngine().validate(plan, suite, runner, options);
   }
 
@@ -927,12 +1205,11 @@ export class MemoryVault {
       let changed = false;
       for (const candidate of candidates) {
         await this.assertEvidenceReferences(candidate.meta.evidence, 'review');
-        const matching = memories.filter((memory) =>
-          ['active', 'conflicted'].includes(memory.meta.status) &&
-          memory.meta.scope === candidate.meta.scope &&
-          memory.meta.kind === candidate.meta.kind &&
-          normalizeKey(memory.meta.key) === normalizeKey(candidate.meta.key),
-        );
+        const matching = await this.matchingMemories(candidate.meta, memories);
+        if (matching.some(m => m.meta.projectReview)) {
+          result.deferred.push(candidate.meta.id);
+          continue;
+        }
         const same = matching.find((memory) => normalizeStatement(memory.body) === normalizeStatement(candidate.body));
         if (same) {
           mergeDerivation(same, candidate);
@@ -995,10 +1272,8 @@ export class MemoryVault {
         return { memoryId: existing.meta.id, memoryPath: existing.path };
       }
       const memories = (await this.readDirectory<MemoryMeta>('wiki', 'review')).filter((document) => document.meta.type === 'memory');
-      const conflicts = memories.filter((memory) =>
-        ['active', 'conflicted'].includes(memory.meta.status) && memory.meta.scope === candidate.meta.scope &&
-        memory.meta.kind === candidate.meta.kind && normalizeKey(memory.meta.key) === normalizeKey(candidate.meta.key),
-      );
+      const conflicts = await this.matchingMemories(candidate.meta, memories);
+      if (conflicts.some(m => m.meta.projectReview)) throw new AgentMemoryError('VALIDATION_FAILED', 'Use project review for a version-specific fact');
       const same = conflicts.find((memory) => normalizeStatement(memory.body) === normalizeStatement(candidate.body));
       if (same) {
         const timestamp = nowIso();
@@ -1042,8 +1317,13 @@ export class MemoryVault {
         other.meta.id !== candidate.meta.id && other.meta.status === 'pending' &&
         other.meta.scope === candidate.meta.scope && other.meta.kind === candidate.meta.kind &&
         normalizeKey(other.meta.key) === normalizeKey(candidate.meta.key));
-      if (remaining.length === 0) {
-        for (const memory of memories) {
+      const affected = await this.matchingMemories(candidate.meta, memories);
+      const stillPending = new Set<string>();
+      for (const other of remaining) {
+        for (const page of await this.matchingMemories(other.meta, affected)) stillPending.add(page.meta.id);
+      }
+      for (const memory of affected) {
+        if (!stillPending.has(memory.meta.id)) {
           memory.meta.status = 'active';
           memory.meta.updatedAt = candidate.meta.updatedAt;
           memory.meta.validatedAt = candidate.meta.updatedAt;
@@ -1138,6 +1418,10 @@ export class MemoryVault {
   }
 
   async searchDetailed(query: string, options: SearchOptions = {}): Promise<SearchResult> {
+    return this.rankedSearch(query, options, false);
+  }
+
+  private async rankedSearch(query: string, options: SearchOptions, beforeFilter: boolean, wiki?: WikiEngine): Promise<SearchResult> {
     this.assertInitialized();
     const config = await this.config();
     authorize(this.principal, 'read', { tenantId: config.tenantId });
@@ -1145,10 +1429,10 @@ export class MemoryVault {
     if (!normalized) throw new AgentMemoryError('VALIDATION_FAILED', 'A search query is required');
     if (normalized.length > config.limits.maxQueryCharacters) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Search query exceeds the configured limit');
     const index = this.searchIndex(config);
-    const result = await index.search(normalized, { ...options, principal: this.principal });
-    if (existsSync(join(this.root, 'wiki', 'pages'))) {
-      const wikiHits = await this.wikiEngine().search(normalized, options);
-      const limit = Math.max(1, Math.min(options.limit ?? 8, config.limits.maxResults));
+    const result = await index.search(normalized, { ...options, principal: this.principal }, beforeFilter);
+    if (wiki || existsSync(join(this.root, 'wiki', 'pages'))) {
+      const wikiHits = await (wiki ?? this.wikiEngine()).search(normalized, beforeFilter ? { ...options, limit: Number.MAX_SAFE_INTEGER } : options);
+      const limit = beforeFilter ? Number.MAX_SAFE_INTEGER : Math.max(1, Math.min(options.limit ?? 8, config.limits.maxResults));
       result.hits = [...result.hits, ...wikiHits].sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit);
     }
     if (result.indexRebuilt) await this.telemetry.increment('index_rebuilds');
@@ -1243,8 +1527,55 @@ export class MemoryVault {
     return { ...changed.value, commit: changed.commit };
   }
 
-  async recall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean } = {}): Promise<RecallResult> {
+  async recall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean; projectWarningCharacters?: number } = {}): Promise<RecallResult> {
     return this.executeRecall(query, options);
+  }
+
+  /** A compact reference never bypasses the live catalog, even under preview. */
+  async expand(input: unknown, tokenCounter?:ContextBudgetOptions['tokenCounter']) {
+    const parsed = expansionSchema.safeParse(input);
+    if (!parsed.success) throw new AgentMemoryError('VALIDATION_FAILED','Invalid memory reference or budget');
+    const { reference, includeSecret = false, includeSensitive = false, maxCharacters = 12_000, maxTokens } = parsed.data;
+    const id = referenceId(reference), selection = { includeSensitive, includeSecret };
+    const { result, doc } = await this.settledRead(async () => {
+      const config = await this.config();
+      // Ordinary explicit facts can be approved without external Wiki sources.
+      // Resolve them through the same reader as resident memories.
+      const doc = id.startsWith('mem-')
+        ? (await this.readDirectory<MemoryMeta>('wiki', 'read', selection))
+          .find(item => item.meta.type === 'memory' && item.meta.id === id && activeNow(item))
+        : (await this.wikiEngine().recallPages([id], selection)).find(item => activeNow(item));
+      if (!doc) missingReference();
+      const checked = await this.checkedProject([doc],selection,undefined,true);
+      const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project,history:checked?.history };
+      if (checked?.blocked.has(id) || referenceFor(doc,binding) !== reference) missingReference();
+      const packed = packContext([contextBlock(doc,'retrieved',binding,'full')], {
+        maxCharacters: Math.min(maxCharacters,config.limits.maxContextCharacters),maxTokens,tokenCounter });
+      await checked?.project?.validate();
+      if (!activeNow(doc)) missingReference();
+      return { doc, result: { text: packed.text, budget:packed.budget, truncated:packed.truncated,
+        status:packed.text ? 'full' as const : 'budget' as const } };
+    });
+    if (!activeNow(doc)) missingReference();
+    return result;
+  }
+
+  async projectImpact(input: unknown) {
+    return projectImpact(this, this.wikiEngine(), this.wikiJobsEngine(), input, async () => ({
+      pages: await this.wikiEngine().referencePages({}),
+      evidence: await this.readDirectory<EvidenceMeta>('evidence', 'read', {}),
+    }));
+  }
+
+  async projectCheck(input: unknown) {
+    return this.settledRead(() => checkMemory(this, input, async plan => {
+      const wiki = plan && await this.wikiEngine().proposedReads(plan);
+      return async (query, options) => {
+        const candidates: CheckCandidates = [];
+        const result = await this.executeRecall(query, options, undefined, wiki, candidates);
+        return { result, candidates };
+      };
+    }));
   }
 
   async debugRecall(query: string, options: z.input<typeof debugOptions> = {}, previous?: unknown) {
@@ -1258,12 +1589,15 @@ export class MemoryVault {
     });
   }
 
-  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean }, decisions?: RecallDecision[]): Promise<RecallResult> {
+  private async executeRecall(query: string, options: SearchOptions & ContextBudgetOptions & { adaptive?: boolean; projectWarningCharacters?: number }, decisions?: RecallDecision[], wiki?: WikiEngine, candidates?: CheckCandidates): Promise<RecallResult> {
     const requested = options.maxCharacters ?? 12_000;
     if (!Number.isSafeInteger(requested) || requested < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Recall character budget must be a positive integer');
     return this.settledRead(async () => {
       const config = await this.config();
-      const records = await this.recallRecords(query, options.adaptive === true ? { ...options, limit: config.limits.maxResults } : options);
+      const hits = await this.recallRecords(query, options.adaptive || this.project ? { ...options, limit: config.limits.maxResults } : options, wiki);
+      const detail = currentDetail(options.detail);
+      const checked = await this.checkedProject(hits.map(item => item.document), options, wiki, detail!=='full');
+      const records = checked ? hits.filter(item => !checked.blocked.has(item.record.id)) : hits;
       const baseline = decisions ? new Map(records.map(item => [item.record.id, item.hit.score])) : undefined;
       let limited: typeof records = [];
       if (options.adaptive === true) {
@@ -1276,11 +1610,26 @@ export class MemoryVault {
         records.sort((a, b) => b.hit.score - a.hit.score);
         const limit = options.limit ?? 8;
         if (!Number.isSafeInteger(limit) || limit < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid adaptive recall limit');
-        limited = records.splice(limit);
+        limited = records.splice(Math.min(limit, config.limits.maxResults));
+      } else if (this.project) limited = records.splice(Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
+      if (checked?.history.size) for (const item of records) item.record = recordOf(item.document, checked.history);
+      if (candidates) for (const { record, document } of records) {
+        const kind = document.meta.type === 'memory' ? 'memory' : document.meta.pageType;
+        const id = kind === 'source' && sourcePageEvidence(record.key);
+        const imported = !!id && record.evidence.some(path => {
+          const source = checked?.evidence.get(path);
+          return source?.meta.id === id && isWikiImportUri(source.meta.sourceUri);
+        });
+        candidates.push({ ...record, imported, kind });
       }
-      const packed = packContext(records.map(({ record }) => ({ id: record.id, section: 'retrieved', text: JSON.stringify(record) })),
-        { ...options, maxCharacters: Math.min(requested, config.limits.maxContextCharacters) });
-      const selected = new Set(packed.selected.map(block => block.id));
+      const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project,history:checked?.history };
+      // Automatic clients add a warning only when this same snapshot has drift.
+      const reserved = options.projectWarningCharacters ?? 0;
+      if (!Number.isSafeInteger(reserved) || reserved < 0) throw new AgentMemoryError('VALIDATION_FAILED','Invalid project warning budget');
+      const space = checked?.report.checks.some(c => c.status !== 'current') ? requested - reserved : requested;
+      const packed = packContext(records.map(({ document }) => contextBlock(document,'retrieved',binding,detail)),
+        { ...options, maxCharacters: Math.min(Math.max(space, 1), config.limits.maxContextCharacters) });
+      const selected = new Set(packed.selected.filter(block => !block.level || block.level==='full').map(block => block.id));
       if (decisions && baseline) {
         const omitted = new Map(packed.budget.omitted.map(item => [item.id, item.reason]));
         for (const [index, { hit, record }] of [...records, ...limited].entries()) {
@@ -1289,16 +1638,25 @@ export class MemoryVault {
             reason: index >= records.length ? 'limit' : selected.has(record.id) ? 'selected' : omitted.get(record.id) ?? 'budget' });
         }
       }
-      return { text: packed.text, truncated: packed.truncated, budget: packed.budget,
-        memories: records.filter(item => selected.has(item.record.id) && item.ordinary).map(({ hit, record }) => ({ ...hit, snippet: record.body })),
+      if (decisions && checked) for (const { record, hit } of hits) {
+        if (checked.blocked.has(record.id)) decisions.push({ id: record.id, revision: record.revision, rank: decisions.length + 1,
+          baseline: hit.score, score: hit.score, semantic: hit.semanticApplied === true, reason: 'project' });
+      }
+      await checked?.project?.validate();
+      const returned = new Set(packed.selected.map(block => block.id));
+      if (records.some(item => (candidates || returned.has(item.record.id)) && !activeNow(item.document))) missingReference();
+      return { text: packed.text, truncated: packed.truncated, budget: packed.budget, ...(checked && { project: checked.report }),
+        ...(packed.budget.levels && {diagnostic:contextSummary(packed.budget,checked?.report)}),
+        memories: records.filter(item => selected.has(item.record.id) && item.ordinary).map(({ hit, record }) => ({
+          ...hit, snippet: record.body, links: hit.links.filter(path => !checked?.history.get(record.id)?.has(path)) })),
         wikiPages: records.filter(item => selected.has(item.record.id) && !item.ordinary).map(item => item.record) };
     });
   }
 
   /** Caller owns a settled read, so every selected record uses the same canonical snapshot. */
-  private async recallRecords(query: string, options: SearchOptions) {
-      const hits = await this.search(query, { ...options, includeCandidates: false, includeEvidence: false, expandLinks: false });
-      const pages = new Map((await this.wikiEngine().recallPages(hits.filter(hit => hit.path.startsWith('wiki/pages/')).map(hit => hit.id), options)).map(page => [page.meta.id, page]));
+  private async recallRecords(query: string, options: SearchOptions, wiki?: WikiEngine) {
+      const hits = (await this.rankedSearch(query, { ...options, includeCandidates: false, includeEvidence: false, expandLinks: false }, !!this.project, wiki)).hits;
+      const pages = new Map((await (wiki ?? this.wikiEngine()).recallPages(hits.filter(hit => hit.path.startsWith('wiki/pages/')).map(hit => hit.id), options)).map(page => [page.meta.id, page]));
       const memories = new Map((await Promise.all(hits.filter(hit => !hit.path.startsWith('wiki/pages/')).map(hit => this.readDocument<MemoryMeta>(hit.path))))
         .filter(page => page.meta.type === 'memory' && page.meta.status === 'active'
           && (!page.meta.expiresAt || Date.parse(page.meta.expiresAt) > Date.now()) && factEffectiveAt(page.meta))
@@ -1309,13 +1667,7 @@ export class MemoryVault {
         const page = memories.get(hit.id) ?? pages.get(hit.id);
         if (!page) continue;
         const ordinary = page.meta.type === 'memory';
-        const record = { key: page.meta.key, id: page.meta.id, path: page.path, revision: page.meta.revision,
-          body: page.body, conditions: [...page.meta.conditions, ...(ordinary ? factValidityConditions(page.meta as MemoryMeta) : [])],
-          uncertainty: ordinary ? [] : [...(page.meta as WikiPageMeta).uncertainty], evidence: [...page.meta.evidence],
-          ...(ordinary ? factValidityFields(page.meta as MemoryMeta) : {}) };
-        // Keep an entire record, including conditions and citations, or omit it.
-        // JSON encoding also separates source text from the surrounding prompt.
-        records.push({ hit, ordinary, record, document: page });
+        records.push({ hit, ordinary, record:recordOf(page), document: page });
       }
       return records;
   }
@@ -1358,6 +1710,13 @@ export class MemoryVault {
       if (memory.meta.revision !== parsed.data.expectedRevision) throw new AgentMemoryError('VALIDATION_FAILED', 'Memory revision changed; inspect it again before annotating');
       await this.assertEvidenceReferences(memory.meta.evidence, 'review');
       if (memory.meta.validFrom === bounds.validFrom && memory.meta.validUntil === bounds.validUntil) return memory.meta.revision;
+      // A changed scope is a different assertion. A previously ineligible
+      // version may also have been replaced while its validity had ended.
+      if (memory.meta.projectReview && (memory.meta.projectReview.either ||
+          (memory.meta.validUntil && Date.parse(memory.meta.validUntil) <= Date.now()))) {
+        delete memory.meta.projectReview.either;
+        memory.meta.projectReview.historical = true;
+      }
       delete memory.meta.validFrom;
       delete memory.meta.validUntil;
       Object.assign(memory.meta, bounds);
@@ -1424,28 +1783,34 @@ export class MemoryVault {
     return (await this.prepareContext(query, options)).result;
   }
 
-  private async prepareContext(query: string, options: SearchOptions & ContextBudgetOptions = {}) {
+  private async prepareContext(query: string, options: SearchOptions & ContextBudgetOptions = {}, explain = false) {
     authorize(this.principal, 'read');
     return this.settledRead(async () => {
     const config = await this.config();
-    const recalled = await this.recallRecords(query, options);
-    const residentMemories = (await this.readDirectory<MemoryMeta>('wiki', 'read', options))
+    const matches = await this.recallRecords(query, this.project ? { ...options, limit: config.limits.maxResults } : options);
+    const residents = (await this.readDirectory<MemoryMeta>('wiki', 'read', options))
       .filter((memory) => memory.meta.type === 'memory' && memory.meta.status === 'active')
       .filter((memory) => !memory.meta.expiresAt || Date.parse(memory.meta.expiresAt) > Date.now())
       .filter((memory) => factEffectiveAt(memory.meta))
       .filter((memory) => config.policy.residentSensitivities.includes(memory.meta.sensitivity))
       .filter((memory) => memory.meta.sensitivity !== 'sensitive' || options.includeSensitive === true)
       .filter((memory) => memory.meta.sensitivity !== 'secret' || options.includeSecret === true)
-      .sort((a, b) => residentRank(a) - residentRank(b) || b.meta.confidence - a.meta.confidence || b.meta.updatedAt.localeCompare(a.meta.updatedAt))
-      .slice(0, config.residentBudget);
-    const blocks: ContextBlock[] = residentMemories.map(memory => ({ id: memory.meta.id, section: 'resident',
-      text: JSON.stringify({ key: memory.meta.key, id: memory.meta.id, path: memory.path, revision: memory.meta.revision,
-        body: memory.body, conditions: [...memory.meta.conditions, ...factValidityConditions(memory.meta)], uncertainty: [],
-        evidence: memory.meta.evidence, ...factValidityFields(memory.meta) }) }));
-    for (const { record } of recalled) blocks.push({ id: record.id, section: 'retrieved', text: JSON.stringify(record) });
+      .sort((a, b) => residentRank(a) - residentRank(b) || b.meta.confidence - a.meta.confidence || b.meta.updatedAt.localeCompare(a.meta.updatedAt));
+    const docs = new Map([...residents, ...matches.map(item => item.document)].map(page => [page.meta.id, page]));
+    const detail = currentDetail(options.detail);
+    const checked = await this.checkedProject([...docs.values()], options, undefined, detail!=='full');
+    const residentMemories = residents.filter(page => !checked?.blocked.has(page.meta.id)).slice(0, config.residentBudget);
+    const recalled = matches.filter(item => !checked?.blocked.has(item.record.id)).slice(0, Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
+    const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project,history:checked?.history };
+    const blocks: ContextBlock[] = residentMemories.map(memory => contextBlock(memory,'resident',binding,detail));
+    for (const { document } of recalled) blocks.push(contextBlock(document,'retrieved',binding,detail));
+    const identity = stableWikiJson(this.principal);
+    const notice = explain && projectNotice(checked?.report);
+    if (notice) blocks.unshift({ id: '@project', section: 'retrieved',
+      text: detail === 'full' ? notice : JSON.stringify({ type: 'project-notice', message: notice }) });
     const packed = packContext(blocks, { ...options, maxCharacters: Math.min(options.maxCharacters ?? 12_000, config.limits.maxContextCharacters) });
     const documents = new Map([...residentMemories, ...recalled.map(item => item.document)].map(document => [document.meta.id, document]));
-    const expected = packed.selected.map(({ id }) => documents.get(id)!);
+    const expected = packed.selected.flatMap(({ id }) => documents.get(id) ?? []);
     const assertCurrentTime = () => {
       if (expected.some(page => (page.meta.expiresAt && Date.parse(page.meta.expiresAt) <= Date.now())
           || (page.meta.type === 'memory' && !factEffectiveAt(page.meta)))) {
@@ -1464,21 +1829,29 @@ export class MemoryVault {
             throw new AgentMemoryError('VALIDATION_FAILED', 'Memory context changed or is no longer currently effective; ask again');
           }
         }
+        const confirmed = await this.checkedProject(expected, options);
+        if (expected.some(page => confirmed?.blocked.has(page.meta.id))) projectError();
+        await checked?.project?.validate();
+        if (identity !== stableWikiJson(this.principal)) throw new AgentMemoryError('AUTHORIZATION_DENIED', 'Read authority changed');
         assertCurrentTime();
       });
       assertCurrentTime();
     };
-    return { result: { text: packed.text, budget: packed.budget, truncated: packed.truncated,
+    await checked?.project?.validate();
+    assertCurrentTime();
+    return { result: { ...(checked && { project: checked.report }), text: packed.text, budget: packed.budget, truncated: packed.truncated,
+      ...(packed.budget.levels && {diagnostic:contextSummary(packed.budget,checked?.report)}),
       records: packed.selected.map(({ id, section }) => ({ id, section })) }, validate };
     });
   }
 
   async context(query: string, options: SearchOptions & ContextBudgetOptions = {}): Promise<string> {
-    return (await this.contextDetailed(query, options)).text;
+    return (await this.prepareContext(query, options, true)).result.text;
   }
 
   async answer(question: string, options: SearchOptions & ContextBudgetOptions = {}): Promise<string> {
-    const context = await this.prepareContext(question, options);
+    if(currentDetail(options.detail)!=='full') throw new AgentMemoryError('VALIDATION_FAILED','Answer requires full approved records');
+    const context = await this.prepareContext(question, options, true);
     const answer = await this.llm.answer(question, context.result.text, context.validate);
     await context.validate();
     return answer;
@@ -1694,7 +2067,7 @@ export class MemoryVault {
     message: string,
     action: () => Promise<T>,
     resourceIds?: string[],
-    options: { allowLegacyEvidence?: boolean; allowPlaintextRequiredEncryption?: boolean; rollbackOnCommitFailure?: boolean; revalidateBeforeCommit?: () => Promise<void>; validateBeforeCommit?: () => void; noCommitIf?: (value: T) => boolean } = {},
+    options: { allowLegacyEvidence?: boolean; allowPlaintextRequiredEncryption?: boolean; rollbackOnCommitFailure?: boolean; revalidateBeforeCommit?: () => Promise<void>; validateBeforeCommit?: () => void; noCommitIf?: (value: T) => boolean; onCommitted?: (commit: string | null) => void } = {},
   ): Promise<{ value: T; commit: string | null }> {
     authorize(this.principal, permission);
     return this.telemetry.operation(operation, this.principal, async () => withFileLock(join(this.root, '.amem', 'write.lock'), async () => {
@@ -1735,7 +2108,7 @@ export class MemoryVault {
         options.validateBeforeCommit?.();
         throwIfCancelled();
         ready = true;
-        const commit = await withoutCancellation(() => transaction.commit());
+        const commit = await withoutCancellation(() => transaction.commit(options.onCommitted));
         recordCommit(operation, commit);
         this.activeTransaction = null;
         this.activePermission = null;
@@ -2058,7 +2431,10 @@ export class MemoryVault {
     const memories = existsSync(join(this.root, 'wiki')) ? (await this.readProjectionDirectory<MemoryMeta>('wiki')).filter((document) => document.meta.type === 'memory') : [];
     const candidates = existsSync(join(this.root, 'candidates')) ? await this.readProjectionDirectory<CandidateMeta>('candidates') : [];
     const now = Date.now();
+    const staticEvidence = new Set((await this.readProjectionDirectory<EvidenceMeta>('evidence'))
+      .filter(source => !isEncryptedEnvelope(source.meta) && !source.meta.sourceUri?.startsWith('git+file:')).map(e => e.path));
     const safeMemories = memories.filter((memory) =>
+      !memory.meta.projectReview && memory.meta.evidence?.every(path => staticEvidence.has(path)) &&
       !isEncryptedEnvelope(memory.meta) && !config.policy.requireEncryptionFor.includes(memory.meta.sensitivity));
     const active = safeMemories.filter((memory) => memory.meta.status === 'active' && (!memory.meta.expiresAt || Date.parse(memory.meta.expiresAt) > now) && factEffectiveAt(memory.meta, now));
     const resident = active
@@ -2147,7 +2523,7 @@ export class MemoryVault {
     }
   }
 
-  private async writeDocument<T extends object>(document: MarkdownDocument<T>): Promise<void> {
+  private async writeDocument<T extends object>(document: MarkdownDocument<T>, ordinaryOnly = false): Promise<void> {
     throwIfCancelled();
     const sensitivity = sensitivityOf(document.meta as Record<string, unknown>);
     const scope = scopeOf(document.meta as Record<string, unknown>);
@@ -2158,7 +2534,7 @@ export class MemoryVault {
     // Semantic Wiki identities are global even when the caller's catalog is
     // filtered. A hidden existing target is not a new writable page. Reauthorize
     // its current envelope and authenticated metadata under the writer lock.
-    if (wikiWrite && existsSync(oldPath)) await this.readDocument(document.path, this.activePermission ?? 'write');
+    if (wikiWrite && existsSync(oldPath)) await this.readDocument(document.path, this.activePermission ?? 'write', ordinaryOnly ? {} : undefined);
     const retainWikiEncryption = wikiWrite && existsSync(oldPath)
       && isEncryptedEnvelope(parseMarkdown<Record<string, unknown>>(await readFile(oldPath, 'utf8')).meta);
     const serialized = config.policy.requireEncryptionFor.includes(sensitivity) || retainWikiEncryption
@@ -2263,6 +2639,7 @@ export class MemoryVault {
 
   private async settledRead<T>(action: () => Promise<T>, permission: Permission = 'read', diagnostics = false): Promise<T> {
     authorize(this.principal, permission);
+    const identity = stableWikiJson(this.principal);
     // Diagnostic actions perform their own config/tenant checks and can report
     // malformed configuration instead of failing before healthReport runs.
     if (diagnostics) this.assertInitialized();
@@ -2273,7 +2650,9 @@ export class MemoryVault {
       if (!diagnostics && (await pendingTransactionCount(this.root) > 0 || existsSync(join(this.root, '.amem', 'sync-intent.json')))) {
         throw new AgentMemoryError('TRANSACTION_RECOVERY_FAILED', 'Recover pending transactions before reading canonical data');
       }
-      return action();
+      const result = await action();
+      if (identity !== stableWikiJson(this.principal)) throw new AgentMemoryError('AUTHORIZATION_DENIED', 'Read authority changed');
+      return result;
     };
     const existing = this.readSnapshots.getStore();
     if (existing?.active) {
@@ -2433,6 +2812,13 @@ function mergeDerivation(memory: MarkdownDocument<MemoryMeta>, candidate: Markdo
   const expirations = [memory.meta.expiresAt, candidate.meta.expiresAt].filter((value): value is string => Boolean(value));
   if (expirations.length) memory.meta.expiresAt = expirations.sort((a, b) => Date.parse(a) - Date.parse(b))[0]!;
   memory.body = memoryBody(memory.meta, statement, memory.path);
+}
+
+// A future start still matters when checking if two versions can overlap.
+function intervalEnded(meta: MemoryMeta) {
+  const now = Date.now();
+  return !!((meta.expiresAt && Date.parse(meta.expiresAt) <= now) ||
+    (meta.validUntil && Date.parse(meta.validUntil) <= now));
 }
 
 function memoryBody(meta: MemoryMeta, statement: string, memoryPath: string): string {

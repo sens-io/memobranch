@@ -15,7 +15,7 @@ body: z.string().max(limit) }).strict();
 
 /** Internal runtime store. Every call is made under the canonical vault writer lock. */
 export class WikiJobStore {
-  constructor(private readonly root: string, private readonly encryption: EncryptionManager, private readonly directoryName: 'wiki-jobs' | 'memory-branches' = 'wiki-jobs') {}
+  constructor(private readonly root: string, private readonly encryption: EncryptionManager, private readonly directoryName: 'wiki-jobs' | 'memory-branches' | 'handoffs' | 'project-inbox' = 'wiki-jobs') {}
 
   // Existing full proposals must still accept a return reason, including JSON escaping.
   private get plainLimit() { return this.directoryName === 'memory-branches' ? 5_050_000 : 5_000_000; }

@@ -14,6 +14,7 @@ import { LlmClient } from '../src/llm.js';
 import { AgentMemoryError } from '../src/errors.js';
 import { operationSignal, throwIfCancelled } from '../src/operation.js';
 import { MemoryVault } from '../src/vault.js';
+import {projectFixture} from './project-fixture.js';
 import type { WikiPageDraft } from '../src/wiki-types.js';
 
 class WikiFixture extends LlmClient {
@@ -41,7 +42,7 @@ interface Harness {
   flush(session: Session): Promise<void>;
   unload(): Promise<void>;
 }
-async function withHarness(mode: plugin.Config['automaticMemory'], action: (harness: Harness) => Promise<void>, permissions = 'read,write'): Promise<void> {
+async function withHarness(mode: plugin.Config['automaticMemory'], action: (harness: Harness) => Promise<void>, permissions = 'read,write', detail: plugin.Config['automaticContextDetail'] = 'full', source?: {root:string; project:string; max:number}): Promise<void> {
   await mkdir(join(process.cwd(), '.scratch'), { recursive: true });
   const root = await mkdtemp(join(process.cwd(), '.scratch', 'automatic-memory-test-'));
   const previous = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('AMEM_') || key === 'OPENAI_API_KEY'));
@@ -60,9 +61,10 @@ async function withHarness(mode: plugin.Config['automaticMemory'], action: (harn
     await ctx.plugin(SystemPrompt, {});
     await ctx.plugin(ToolRuntime, {});
     await ctx.plugin(SessionStore);
+    if(source){process.env.AMEM_PROJECT_ROOT=source.project;process.env.AMEM_TENANT_ID=(await new MemoryVault(source.root).config()).tenantId;}
     const fiber = ctx.plugin(plugin, {
-      vaultRoot: root, defaultScope: 'project', defaultSensitivity: 'internal',
-      defaultSearchLimit: 8, defaultMaxContextCharacters: 12_000,
+      vaultRoot: source?.root??root, defaultScope: 'project', defaultSensitivity: 'internal',
+      defaultSearchLimit: 8, defaultMaxContextCharacters: source?.max??12_000,automaticContextDetail:detail,
       ...(mode === undefined ? {} : { automaticMemory: mode }),
       automaticMaxCaptureCharacters: 2_000,
     });
@@ -275,3 +277,24 @@ async function until(predicate: () => boolean): Promise<void> {
   const deadline = Date.now() + 5_000;
   while (!predicate()) { if (Date.now() > deadline) throw new Error('Timed out waiting for integration operation'); await tick(); }
 }
+
+test('actual prompt assembly can opt into references without partial instructions',async()=>withHarness('recall',async h=>{
+  const item=await h.vault.propose({key:'Atlas',kind:'fact',statement:'Atlas release must use violet.',
+    scope:'project',sensitivity:'internal',confidence:1,explicit:true,conditions:['Only on approved branches'],tags:[]});
+  await h.vault.approve(item.id);
+  const session=h.makeSession();startTurn(session,'Atlas');
+  const text=await h.assemble(session);
+  assert.match(text,/reference/);assert.doesNotMatch(text,/violet|Only on approved branches/);
+},'read','index'));
+
+test('real Harness assembly keeps a compact entry when a checkout warning displaces the full record',async t=>{
+ const f=await projectFixture(t);
+ await f.vault.approve((await f.propose(4100)).id);await f.commit('guide.md',f.fact(4200));
+ const p=await f.vault.propose({key:'Atlas local',kind:'fact',statement:'Atlas '+'x'.repeat(1200),scope:'project',sensitivity:'internal',confidence:1,explicit:true,conditions:[],tags:[]});
+ await f.vault.approve(p.id);
+ const size=(await f.vault.recall('Atlas')).text.length;
+ await withHarness('recall',async h=>{
+   const session=h.makeSession();startTurn(session,'Atlas');
+   const text=await h.assemble(session);assert.match(text,/Check changed/);assert.match(text,/reference/);assert.doesNotMatch(text,/\b4100\b|xxx/);
+ },'read','auto',{root:f.vault.root,project:f.source,max:size+200});
+});

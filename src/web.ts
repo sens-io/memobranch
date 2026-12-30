@@ -1,3 +1,9 @@
+import { bundleAction } from './wiki-bundle.js';
+import { contextDetailSchema, expansionSchema } from './context-layers.js';
+import { impactAction } from './project-impact.js';
+import { projectCheckInput } from './project-check.js';
+import { handoffAction } from './handoff.js';
+import { projectAction } from './git-project.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -13,7 +19,7 @@ import { mergeOptionsSchema } from './wiki-merge.js';
 import { graphInput } from './wiki-graph.js';
 import { wikiIntegrationToolSchema, wikiSnapshotToolSchema } from './wiki-tool.js';
 import { experiencePlanSchema, experienceSuiteSchema, type ExperienceRunner } from './experience.js';
-import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema } from './experience-tool.js';
+import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema, experienceInspectToolSchema } from './experience-tool.js';
 import { availabilityAtSchema, availabilityObserveSchema } from './knowledge-availability.js';
 import { SharedWikiReader, sharedWikiSnapshotSchema } from './shared-wiki.js';
 import { SharedWikiImporter, sharedWikiImportApplySchema, sharedWikiImportPrepareSchema } from './shared-wiki-import.js';
@@ -42,10 +48,21 @@ function route<T>(permission: Permission, schema: z.ZodType<T>, action: (vault: 
 }
 
 const routes: Record<string, Route> = {
+  bundle: route('read', bundleAction, (vault, request) => vault.wikiBundle(request, assertReviewBytes)),
+  handoff: route('read', handoffAction, (vault, request) => vault.handoff(request)),
+  inbox: route('read', impactAction, (vault,input) => vault.projectImpact(input)),
+  'project-check': route('read', projectCheckInput, (vault, input) => vault.projectCheck(input)),
+  'project-status': route('read', empty, vault => vault.projectStatus()),
+  'project-review': route('review', projectAction, (vault, input) => vault.reviewProject(input)),
+  recall: route('read', z.object({ query: text, maxCharacters: z.number().int().positive().optional(),
+    maxTokens:z.number().int().positive().max(100000).optional(), detail:contextDetailSchema.optional() }).strict(),
+    (vault, { query, maxCharacters, maxTokens, detail }) => vault.recall(query, { detail, maxTokens,...(maxCharacters === undefined ? {} : { maxCharacters }) })),
+  expand: route('read', expansionSchema,(vault,input)=>vault.expand(input)),
   'experience-capture': route('write', experienceCaptureToolSchema, (vault, { trace, scope, sensitivity }) => vault.experienceCapture(trace, {
     ...(scope === undefined ? {} : { scope }), ...(sensitivity === undefined ? {} : { sensitivity }),
   })),
   'experience-prepare': route('write', experiencePrepareToolSchema, (vault, { proposal }) => vault.experiencePrepare(proposal)),
+  'experience-inspect': route('read', experienceInspectToolSchema, (vault, { validationId, ...selection }) => vault.experienceInspect(validationId, selection)),
   'experience-export': route('review', experienceExportToolSchema, (vault, { validationId, ...selection }) => vault.experienceExport(validationId, selection)),
   'experience-records': route('read', z.object({ kind: z.enum(['trace', 'validation']),
     offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(20),
@@ -191,11 +208,12 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
     }),
     'experience-status': route('read', empty, async () => ({ evaluatorAvailable: typeof experienceRunner === 'function' })),
     'experience-validate': route('review', z.object({ plan: experiencePlanSchema, suite: experienceSuiteSchema,
+      previousValidationId: experienceInspectToolSchema.shape.validationId.optional(),
       includeSensitive: z.boolean().optional(), includeSecret: z.boolean().optional(),
       timeoutMs: z.number().int().min(100).max(120_000).optional(), ...confirmed,
-    }).strict(), (vault, { plan, suite, confirm: _confirm, timeoutMs, ...selection }) => {
+    }).strict(), (vault, { plan, suite, confirm: _confirm, timeoutMs, previousValidationId, ...selection }) => {
       if (!experienceRunner) throw new AgentMemoryError('DEPENDENCY_UNAVAILABLE', 'No trusted experience evaluator is configured');
-      return vault.experienceValidate(plan, suite, experienceRunner, { ...selection, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+      return vault.experienceValidate(plan, suite, experienceRunner, { ...selection, ...(previousValidationId && {previousValidationId}), ...(timeoutMs === undefined ? {} : { timeoutMs }) });
     }),
     'jobs-run': route('write', z.object({ id: jobId, ...confirmed }).strict(), async (vault, data) => {
       if (stopping || workers.size) throw new AgentMemoryError('LOCK_TIMEOUT', 'A Web attempt is active or stopping');
@@ -269,7 +287,7 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
     try {
       const chunks: Buffer[] = [];
       let size = 0;
-      const maximum = ['apply', 'file', 'preview', 'experience-validate', 'shared-import-apply', 'integration-prepare'].includes(name) ? reviewRequestBytes : smallRequestBytes;
+      const maximum = ['apply', 'file', 'preview', 'bundle', 'project-check', 'experience-validate', 'shared-import-apply', 'integration-prepare'].includes(name) ? reviewRequestBytes : smallRequestBytes;
       for await (const chunk of req) {
         size += Buffer.byteLength(chunk);
         if (size > maximum) {
@@ -288,13 +306,13 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
       });
       // A successful preview must be resubmittable through the same adapter.
       // Fail closed before showing a plan that can never pass its approval route.
-      if (['ingest', 'file', 'lint', 'correct', 'merge-prepare', 'shared-import-prepare', 'integration-prepare'].includes(name)) {
+      if (['ingest', 'file', 'bundle', 'inbox', 'lint', 'correct', 'merge-prepare', 'shared-import-prepare', 'integration-prepare'].includes(name)) {
         const preview = result as { plan?: unknown; plans?: unknown[] };
         for (const plan of preview.plan ? [preview.plan] : preview.plans ?? []) {
           assertReviewBytes({ plan, confirm: true });
         }
       }
-      if (name === 'preview') assertReviewBytes(result);
+      if (name === 'preview' || name === 'bundle') assertReviewBytes(result);
       if (name === 'jobs-review') assertReviewBytes(result);
       if (['wiki-snapshot', 'merge-prepare', 'wiki-as-known-at', 'shared-snapshot', 'shared-import-prepare', 'integration-prepare'].includes(name)) assertReviewBytes({ result });
       if (name === 'query') assertReviewBytes({ result, title: '界'.repeat(300), pageType: 'comparison' });
@@ -309,6 +327,7 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
         message: normalized.code === 'VALIDATION_FAILED' ? 'Invalid input or stale state; reload and check the form' : normalized.code,
         ...(normalized.code === 'OPERATION_CANCELLED' && normalized.safeDetails?.committed ? { committed: normalized.safeDetails.committed } : {}),
         ...(name === 'experience-validate' ? safeCompletedValidation(normalized.safeDetails?.completedValidation) : {}),
+        ...(name === 'bundle' ? safeBundleFeedback(normalized.safeDetails) : {}),
         ...(name === 'wiki-observe' ? safeCompletedAvailability(normalized.safeDetails?.completedAvailability) : {}),
         ...(name === 'shared-import-apply' ? safeCompletedImport(normalized.safeDetails?.completedImport) : {}),
       } });
@@ -348,6 +367,12 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
 function safeCompletedValidation(value: unknown): { completedValidation?: { evidenceId: string; commit: string | null } } {
   const parsed = z.object({ evidenceId: z.string().regex(/^ev-[a-f0-9]{12}$/), commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable() }).strict().safeParse(value);
   return parsed.success ? { completedValidation: parsed.data } : {};
+}
+
+function safeBundleFeedback(details?: Record<string, unknown>) {
+  const receipt = safeCompletedValidation(details?.completedBundle).completedValidation;
+  const format = z.enum(['indent', 'navigation', 'link']).safeParse(details?.bundleFormatting);
+  return { ...(receipt && { completedBundle: receipt }), ...(format.success && { bundleFormatting: format.data }) };
 }
 
 function safeCompletedAvailability(value: unknown): { completedAvailability?: { evidenceId: string; commit: string | null } } {

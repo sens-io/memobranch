@@ -122,6 +122,7 @@ export interface CandidateMeta {
 }
 
 export interface MemoryMeta {
+  projectReview?: import('./git-project.js').ProjectReview;
   feedback?: { helpful: number; harmful: number; lastUsed: string };
   id: string;
   type: 'memory';

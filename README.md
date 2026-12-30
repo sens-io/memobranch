@@ -35,7 +35,7 @@ MemoBranch keeps long-term memory in a local Markdown Wiki backed by Git. Follow
 With Node.js 20+ and Git installed, start a temporary vault. The first run downloads MemoBranch from npm. No model key is needed.
 
 ```bash
-npx --yes memobranch@1.1.1 demo
+npx --yes memobranch@1.2.0 demo
 ```
 
 1. Open the local URL and enter the token printed in the same terminal.
@@ -60,7 +60,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-To pin this release, use `npm install -g memobranch@1.1.1`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
+To pin this release, use `npm install -g memobranch@1.2.0`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
 
 #### From Source (Development)
 
@@ -114,6 +114,7 @@ amem doctor --root ~/my-agent-memory --json
 
 | Goal | Guides |
 | --- | --- |
+| Continue a project | [Check Git references](docs/project-memory.md) · [Private task handoffs](docs/handoff.md) · [Memory checks](docs/project-checks.md) · [Maintenance and saved questions](docs/project-inbox.md) · [Context levels and client checks](docs/context-layers.md) · [Exchange selected Wiki pages](docs/wiki-bundle.md) |
 | Connect an agent | [Client setup and optional hooks](docs/integrations.md) · [Review and correction](docs/memory-adoption.md) · [Python adapter (source)](https://github.com/sens-io/memobranch/tree/main/python) |
 | Tune recall | [Context budgets and source history](docs/knowledge-workflows.md) · [Feedback and ranking](docs/adaptive-recall.md) · [Replay a recall decision](docs/recall-debug.md) |
 | Import sources | [Directory and Git sync](docs/source-sync.md) · [Public web](docs/public-web-import.md) · [PDF](docs/pdf-import.md) · [Optional OCR](docs/local-pdf-processing.md) · [Obsidian and chat migration](docs/note-exchange.md) |
@@ -388,14 +389,16 @@ Schemastery validates configuration at load time. `defaultSearchLimit` must be w
 
 The plugin limits model-visible tools according to `AMEM_PERMISSIONS`, while `MemoryVault` authorizes each operation again at execution time:
 
-| Permission | Visible tools |
+| Permission | Selected tools |
 | --- | --- |
-| `read` | `memory_context`, `memory_search`, `memory_get`, `memory_version`, `memory_config`, `memory_policy`, `memory_history` |
+| `read` | `memory_recall`, `memory_context`, `memory_expand`, `memory_search`, `memory_get`, `memory_version`, `memory_config`, `memory_policy`, `memory_history` |
 | `write` | `memory_capture`, `memory_propose` |
 | `review` | `memory_consolidate`, `memory_review`, `memory_forget` |
 | `admin` | All tools, including `memory_erase` |
 | `maintain` | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |
 | `sync` | `memory_remote_status`, `memory_remote_sync` |
+
+Starting with 1.2.0, the plugin and the MCP server support `memory_expand` and [private task handoffs](docs/handoff.md). Bind the Git project, configure the same host-managed key and give both actors read access to internal project records. Use `memory_handoff` to list and resume a selected task. Saving or withdrawing a task also requires write permission.
 
 All tools declare typed arguments and standardized output through the official `defineTool` API. `write`, `review`, `maintain`, and `sync` can each be granted independently: internal reads needed by an operation use that operation's authority without exposing `memory_get` or `memory_search`. Scope, sensitivity, and tenant checks remain in force. Automatic synchronization during maintenance additionally requires `sync`.
 
@@ -413,7 +416,7 @@ The local management console offers a dashboard, authorized memory/evidence brow
 > Available starting with npm version `1.1.0`. Install or upgrade, then start the console:
 
 ```bash
-npm install -g memobranch@1.1.1
+npm install -g memobranch@1.2.0
 memobranch web --root /absolute/path/to/memory-vault --port 0
 ```
 
@@ -469,13 +472,15 @@ For a source installation, keep the same `env` settings and use `"command": "nod
 | Category | Tools |
 | --- | --- |
 | Writing | `memory_capture`, `memory_propose` |
-| Retrieval | `memory_search`, `memory_context`, `memory_get` |
+| Retrieval | `memory_recall`, `memory_search`, `memory_context`, `memory_expand`, `memory_get` |
+| Project tasks | [`memory_handoff`](docs/handoff.md) |
+| Reviewed experience | [`memory_experience_prepare` and `memory_experience_inspect`](docs/validated-experience.md#attach-a-code-review) |
 | Review | `memory_consolidate`, `memory_review`, `memory_forget`, `memory_erase` |
 | Operations | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |
 | Git | `memory_history`, `memory_remote_status`, `memory_remote_sync` |
 | Information | `memory_version`, `memory_config`, `memory_policy` |
 
-All MCP errors return stable error codes and `isError: true`, without exposing stack traces or secrets or terminating the server. Agents should call `memory_context` before tasks that depend on long-term context.
+All MCP errors return stable error codes and `isError: true`, without exposing stack traces or secrets or terminating the server. For [compact context](docs/context-layers.md), use `memory_recall` with `detail` set to `auto`. Expand any returned reference with `memory_expand` under the same identity before acting on it.
 
 ## 🌐 Remote Git Synchronization
 

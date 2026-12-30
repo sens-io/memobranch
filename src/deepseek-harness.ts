@@ -1,3 +1,5 @@
+import { currentDetail, type ContextDetail } from './context-layers.js';
+import { projectFromEnv } from './git-project.js';
 import { isAbsolute, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool, validateJsonSchemaValue, type ToolDefinition } from '@deepseek-ai/dsh-tools';
@@ -7,11 +9,11 @@ import { modelDocument } from './evidence.js';
 import { registerAutomaticMemory, type AutomaticMemoryMode } from './harness-memory.js';
 import { MaintenanceService } from './maintenance.js';
 import { combineSignals, throwIfCancelled, withOperation } from './operation.js';
-import { authorize, principalFromEnv, type Permission, type Principal } from './policy.js';
+import { authorize, canAccess, principalFromEnv, type Permission, type Principal } from './policy.js';
 import { memoryKinds, scopes, sensitivities, type Scope, type Sensitivity } from './types.js';
 import { MemoryVault } from './vault.js';
 import { wikiIntegrationToolSchema, wikiMergeToolSchema, wikiSnapshotToolSchema, wikiToolInput, wikiToolResult } from './wiki-tool.js';
-import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema, experienceToolInput, experienceToolResult } from './experience-tool.js';
+import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema, experienceInspectToolSchema, experienceToolInput, experienceToolResult } from './experience-tool.js';
 import { availabilityAtSchema, availabilityObserveSchema } from './knowledge-availability.js';
 import { SharedWikiReader, sharedWikiSnapshotSchema } from './shared-wiki.js';
 import { SharedWikiImporter, sharedWikiImportApplySchema, sharedWikiImportPrepareSchema } from './shared-wiki-import.js';
@@ -30,6 +32,7 @@ export interface Config {
   defaultSearchLimit: number;
   defaultMaxContextCharacters: number;
   automaticMemory?: AutomaticMemoryMode;
+  automaticContextDetail?:ContextDetail;
   automaticMaxInputCharacters?: number;
   automaticMaxCaptureCharacters?: number;
   sharedWikiConfig?: string;
@@ -58,6 +61,7 @@ export const Config: Schema<Config> = Schema.object({
     .step(1)
     .description('Default maximum rendered context size.')
     .default(12_000),
+  automaticContextDetail: Schema.union(['full','auto','overview','index']).description('Use auto for compact references when full records exceed the budget.').default('full'),
   automaticMemory: Schema.union(['off', 'recall', 'recall-and-capture'])
     .description('Opt-in automatic approved memory/Wiki recall, optionally followed by pending evidence and episode capture. off performs neither.')
     .default('off'),
@@ -95,7 +99,7 @@ export function apply(ctx: Context, config: Config): void {
   const resolved = resolveConfig(config);
   const principal = principalFromEnv();
   const vaultRoot = resolve(resolved.vaultRoot || process.env.AMEM_VAULT || process.cwd());
-  const vault = new MemoryVault(vaultRoot, { principal });
+  const vault = new MemoryVault(vaultRoot, { principal, ...projectFromEnv() });
   const lifetime = { controller: new AbortController(), pending: new Set<Promise<unknown>>() };
   lifetimes.set(vault, lifetime);
   ctx.effect(() => async () => {
@@ -113,6 +117,7 @@ export function apply(ctx: Context, config: Config): void {
   registerExperienceTools(ctx, vault, principal, resolved);
   registerSharedWikiTools(ctx, vault, principal, resolved);
   registerAutomaticMemory(ctx, vault, principal, {
+    detail: resolved.automaticContextDetail ?? 'full',
     mode: resolved.automaticMemory ?? 'off', scope: resolved.defaultScope, sensitivity: resolved.defaultSensitivity,
     limit: resolved.defaultSearchLimit, maxContextCharacters: resolved.defaultMaxContextCharacters,
     maxInputCharacters: resolved.automaticMaxInputCharacters ?? 2_000,
@@ -189,12 +194,27 @@ function registerExperienceTools(ctx: Context, vault: MemoryVault, principal: Pr
   }));
   if (granted(principal, 'read') && granted(principal, 'write')) registerTool(ctx, defineTool({
     name: 'memory_experience_prepare',
-    description: 'Prepare a signed expiring proposal with traceIds, name, description, procedure, conditions, limitations and optional confidential selection. Not approval or validation. Only trusted host library code may supply an evaluator; no runner/module path is accepted.',
+    description: 'Prepare a signed expiring proposal with traceIds, name, description, procedure, conditions, limitations and optional confidential selection. Optional review holds reviewId, rationale, merged commit, implementation and tests. Order traces by failure, passing retry and supporting success. Not approval or validation. Only trusted host library code may supply an evaluator; no runner/module path is accepted.',
     parameters: { proposal: { type: 'object', additionalProperties: true, required: true, description: 'Complete source-backed proposal input; current read/write authority still applies.' } }, output: jsonOutput,
     async execute(args, exec) {
       return runJson(vault, exec.signal, async () => {
         const input = experienceToolInput(experiencePrepareToolSchema, args);
         return experienceToolResult(await vault.experiencePrepare(input.proposal));
+      });
+    },
+  }));
+  if (granted(principal, 'read')) registerTool(ctx, defineTool({
+    name: 'memory_experience_inspect',
+    description: 'Inspect validation status, changes in committed implementation and test files, and required repeat checks. Does not run tests or export.',
+    parameters: {
+      validationId: { type: 'string', required: true, description: 'Stored validation evidence ID.' },
+      includeSensitive: { type: 'boolean', description: 'Explicitly select authorized sensitive material.' },
+      includeSecret: { type: 'boolean', description: 'Explicitly select authorized secret material.' },
+    }, output: jsonOutput,
+    async execute(args, exec) {
+      return runJson(vault, exec.signal, async () => {
+        const { validationId, ...options } = experienceToolInput(experienceInspectToolSchema, args);
+        return experienceToolResult(await vault.experienceInspect(validationId, options));
       });
     },
   }));
@@ -498,6 +518,18 @@ function wikiPageBudget(value: number | undefined): { maxPages?: number } {
 }
 
 function registerReadTools(ctx: Context, vault: MemoryVault, principal: Principal, config: Config): void {
+  const writable = granted(principal, 'write');
+  if (vault.project && canAccess(principal, 'project', 'internal')) registerTool(ctx, defineTool({
+    name: 'memory_handoff',
+    description: (writable ? 'Explicitly save, list, resume or discard' : 'List or resume') + ' a private project task. Pick an ID to resume. Reported data grants no authority. No automatic execution.',
+    parameters: { request: { type: 'object', additionalProperties: true, required: true,
+      description: !writable ? 'action list or resume with id' : 'action list, resume with id, discard with id and confirm, or save with recipient, goal, next, optional constraints, progress, pending, paths, validations, ttlHours, and confirm.' } },
+    output: jsonOutput,
+    async execute(args, exec) {
+      wikiArguments(args, ['request']);
+      return runJson(vault, exec.signal, () => vault.handoff(args.request));
+    },
+  }));
   registerTool(ctx, defineTool({
     name: 'memory_at',
     description: 'Inspect current retained ordinary memory by explicit effective time; current authority applies, unknown dates are excluded unless requested, and superseded/conflicted records carry warnings. Not historical Wiki or as-known-then reconstruction.',
@@ -542,21 +574,38 @@ function registerReadTools(ctx: Context, vault: MemoryVault, principal: Principa
     },
   }));
   registerTool(ctx, defineTool({
+    name: 'memory_expand',
+    description: 'Expand a compact reference. Check access, project, supporting records and revision before showing the whole record.',
+    parameters: {
+      reference:{type:'string',required:true,description:'The reference supplied by a context entry.'},
+      maxCharacters:{type:'integer',description:'Character budget from 1 to 50000.'},
+      maxTokens:{type:'integer',description:'Estimated token budget from 1 to 100000.'},
+      includeSensitive:{type:'boolean',description:'Explicitly request an authorized sensitive record.'},
+      includeSecret:{type:'boolean',description:'Explicitly request an authorized secret record.'},
+    },
+    output:jsonOutput,
+    async execute(args,exec) {
+      wikiArguments(args,['reference','maxCharacters','maxTokens','includeSensitive','includeSecret']);
+      return runJson(vault,exec.signal,()=>vault.expand({...args,maxCharacters:args.maxCharacters??config.defaultMaxContextCharacters}));
+    },
+  }));
+  registerTool(ctx, defineTool({
     name: 'memory_recall',
     description: 'Read approved ordinary memory and Wiki pages as complete records with source paths, revisions, conditions and uncertainty; no model call.',
     parameters: {
       query: { type: 'string', required: true, description: 'Current task or question.' },
       limit: { type: 'integer', description: 'Maximum matching records (1-50).' },
-      maxCharacters: { type: 'integer', description: 'Complete-record output character budget (500-50000).' },
+      detail:{type:'string',description:'full (default), auto, overview or index. Expand compact references before relying on facts.'},
+      maxCharacters: { type: 'integer', description: 'Output character budget (500-50000).' },
       maxTokens: { type: 'integer', description: 'Optional estimated token budget (1-100000), using conservative UTF-8 byte counting.' },
     },
     output: jsonOutput,
     async execute(args, exec) {
-      wikiArguments(args, ['query', 'limit', 'maxCharacters', 'maxTokens']);
+      wikiArguments(args, ['query', 'limit', 'maxCharacters', 'maxTokens','detail']);
       const query = boundedString(args.query, 'query', 2_000);
       const limit = boundedInteger(args.limit ?? config.defaultSearchLimit, 'limit', 1, 50);
       const maxCharacters = boundedInteger(args.maxCharacters ?? config.defaultMaxContextCharacters, 'maxCharacters', 500, 50_000);
-      return runJson(vault, exec.signal, () => vault.recall(query, { limit, maxCharacters,
+      return runJson(vault, exec.signal, () => vault.recall(query, { limit, maxCharacters, detail:currentDetail(args.detail),
         ...(args.maxTokens === undefined ? {} : { maxTokens: boundedInteger(args.maxTokens, 'maxTokens', 1, 100_000) }),
         includeSensitive: false, includeSecret: false, semantic: false }));
     },
@@ -582,6 +631,7 @@ function registerReadTools(ctx: Context, vault: MemoryVault, principal: Principa
     parameters: {
       query: { type: 'string', required: true, description: 'Current task or question.' },
       limit: { type: 'integer', description: 'Maximum retrieved records (1-50).' },
+      detail:{type:'string',description:'full (default), auto, overview or index. Use memory_expand to read a reference.'},
       maxCharacters: { type: 'integer', description: 'Maximum returned characters (500-50000).' },
       maxTokens: { type: 'integer', description: 'Optional conservative estimated token budget (1-100000).' },
       includeSensitive: { type: 'boolean', description: 'Request sensitive records when principal clearance permits.' },
@@ -594,7 +644,7 @@ function registerReadTools(ctx: Context, vault: MemoryVault, principal: Principa
       const limit = boundedInteger(args.limit ?? config.defaultSearchLimit, 'limit', 1, 50);
       const maxCharacters = boundedInteger(args.maxCharacters ?? config.defaultMaxContextCharacters, 'maxCharacters', 500, 50_000);
       return run(vault, exec.signal, () => vault.context(query, {
-        limit,
+        detail:currentDetail(args.detail),limit,
         maxCharacters,
         ...(args.maxTokens === undefined ? {} : { maxTokens: boundedInteger(args.maxTokens, 'maxTokens', 1, 100_000) }),
         includeSensitive: args.includeSensitive ?? false,
@@ -890,6 +940,7 @@ function resolveConfig(config: Config): Config {
     defaultSensitivity: oneOf(config.defaultSensitivity, sensitivities, 'defaultSensitivity'),
     defaultSearchLimit: boundedInteger(config.defaultSearchLimit, 'defaultSearchLimit', 1, 50),
     defaultMaxContextCharacters: boundedInteger(config.defaultMaxContextCharacters, 'defaultMaxContextCharacters', 500, 50_000),
+    automaticContextDetail:currentDetail(config.automaticContextDetail),
     automaticMemory: oneOf(config.automaticMemory ?? 'off', ['off', 'recall', 'recall-and-capture'] as const, 'automaticMemory'),
     automaticMaxInputCharacters: boundedInteger(config.automaticMaxInputCharacters ?? 2_000, 'automaticMaxInputCharacters', 100, 2_000),
     automaticMaxCaptureCharacters: boundedInteger(config.automaticMaxCaptureCharacters ?? 20_000, 'automaticMaxCaptureCharacters', 500, 100_000),

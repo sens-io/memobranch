@@ -35,7 +35,7 @@ MemoBranch 把长期记忆保存在本地 Markdown Wiki 中，用 Git 记录变�
 安装 Node.js 20+ 和 Git 后，用一条命令启动临时资料库。首次运行会从 npm 下载演示包，无需模型密钥。
 
 ```bash
-npx --yes memobranch@1.1.1 demo
+npx --yes memobranch@1.2.0 demo
 ```
 
 1. 打开终端显示的本机地址，输入同一终端中的令牌。
@@ -60,7 +60,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-如需固定版本，可使用 `npm install -g memobranch@1.1.1`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
+如需固定版本，可使用 `npm install -g memobranch@1.2.0`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
 
 #### 从源码安装（开发用途）
 
@@ -114,6 +114,7 @@ amem doctor --root ~/my-agent-memory --json
 
 | 我想做什么 | 相关指南 |
 | --- | --- |
+| 继续项目 | [核对 Git 版本](docs/project-memory.md) · [跨 Agent 任务交接](docs/handoff.md) · [记忆回归测试](docs/project-checks.md) · [维护待办与常用问题](docs/project-inbox.md) · [分层读取与接入检查](docs/context-layers.md) · [多页 Wiki 交换](docs/wiki-bundle.md#中文操作说明) |
 | 接入 Agent | [客户端配置与可选自动记忆](docs/integrations.md) · [审核与纠正](docs/memory-adoption.md) · [Python 适配器（源码）](https://github.com/sens-io/memobranch/tree/main/python) |
 | 改进召回 | [上下文预算与来源版本](docs/knowledge-workflows.md) · [反馈与排序](docs/adaptive-recall.md) · [回放召回决策](docs/recall-debug.md) |
 | 导入资料 | [目录与 Git 同步](docs/source-sync.md) · [公开网页](docs/public-web-import.md) · [PDF](docs/pdf-import.md) · [可选 OCR](docs/local-pdf-processing_CN.md) · [Obsidian 与聊天迁移](docs/note-exchange.md) |
@@ -388,14 +389,16 @@ Git 安装会通过 `prepare` 构建 TypeScript。pnpm 10 及更新版本需要�
 
 插件根据 `AMEM_PERMISSIONS` 收缩模型可见的工具，而 `MemoryVault` 在执行时再次授权：
 
-| 权限 | 可见工具 |
+| 权限 | 常用工具 |
 | --- | --- |
-| `read` | `memory_context`, `memory_search`, `memory_get`, `memory_version`, `memory_config`, `memory_policy`, `memory_history` |
+| `read` | `memory_recall`, `memory_context`, `memory_expand`, `memory_search`, `memory_get`, `memory_version`, `memory_config`, `memory_policy`, `memory_history` |
 | `write` | `memory_capture`, `memory_propose` |
 | `review` | `memory_consolidate`, `memory_review`, `memory_forget` |
 | `admin` | 全部工具，包括 `memory_erase` |
 | `maintain` | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |
 | `sync` | `memory_remote_status`, `memory_remote_sync` |
+
+从 1.2.0 起，插件和 MCP 服务支持 `memory_expand` 和[私有任务交接](docs/handoff.md)。先绑定 Git 项目，由宿主配置相同的密钥，发送方和接收方都需要读取项目内部资料的权限。使用 `memory_handoff` 查看任务列表，选定任务后再恢复。保存和撤回交接还需要写权限。
 
 所有工具都通过官方 `defineTool` API 声明类型化参数和规范输出。`write`、`review`、`maintain`、`sync` 可以单独授予：操作所需的内部读取使用对应权限，但不会因此开放 `memory_get` 或 `memory_search`。作用域、敏感等级与 tenant 检查保持有效。启用维护自动同步时还需授予 `sync`。
 
@@ -413,7 +416,7 @@ Git 命令默认最多运行 30 秒，可通过 `AMEM_GIT_TIMEOUT_MS` 调整（`
 > 自 npm `1.1.0` 起提供。安装或升级后即可启动：
 
 ```bash
-npm install -g memobranch@1.1.1
+npm install -g memobranch@1.2.0
 memobranch web --root /absolute/path/to/memory-vault --port 0
 ```
 
@@ -469,13 +472,15 @@ MCP 客户端必须能从 `PATH` 找到 Node.js、Git 和 `memobranch-mcp`。桌
 | 类别 | 工具 |
 | --- | --- |
 | 写入 | `memory_capture`, `memory_propose` |
-| 检索 | `memory_search`, `memory_context`, `memory_get` |
+| 检索 | `memory_recall`, `memory_search`, `memory_context`, `memory_expand`, `memory_get` |
+| 项目交接 | [`memory_handoff`](docs/handoff.md) |
+| 经验复核 | [`memory_experience_prepare` 和 `memory_experience_inspect`](docs/validated-experience_CN.md) |
 | 审核 | `memory_consolidate`, `memory_review`, `memory_forget`, `memory_erase` |
 | 运维 | `memory_doctor`, `memory_recover`, `memory_reindex`, `memory_maintenance` |
 | Git | `memory_history`, `memory_remote_status`, `memory_remote_sync` |
 | 信息 | `memory_version`, `memory_config`, `memory_policy` |
 
-所有 MCP 错误都使用稳定错误码和 `isError: true` 返回，不暴露堆栈或秘密，也不会终止服务器。建议 Agent 在处理依赖长期上下文的任务前调用 `memory_context`。
+所有 MCP 错误都使用稳定错误码和 `isError: true` 返回，不暴露堆栈或秘密，也不会终止服务器。需要[精简上下文](docs/context-layers.md)时，可将 `memory_recall` 的 `detail` 设为 `auto`。如果结果只包含摘要或索引，请先用同一身份调用 `memory_expand` 阅读完整内容，再决定如何使用。
 
 ## 🌐 远端 Git 同步
 

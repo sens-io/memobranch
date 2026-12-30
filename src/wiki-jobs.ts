@@ -1,3 +1,4 @@
+import { gitCommit } from './git-project.js';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { z } from 'zod';
@@ -18,6 +19,7 @@ const status = z.enum(['queued', 'running', 'ready', 'duplicate', 'failed', 'can
 const stage = z.enum(['queued', 'compiling', 'validating', 'finished']);
 const date = z.string().datetime({ offset: true });
 const jobSchema = z.object({ version: z.literal(1), id: wikiJobIdSchema, vaultId: z.string().min(1).max(200), tenantId: z.string().min(1).max(200),
+  maintenance: z.object({ projectId: z.string().regex(/^[a-f0-9]{64}$/), commit:gitCommit }).strict().optional(),
   ownerId: z.string().min(1).max(200), ceiling: ceilingSchema, evidenceIds, maxPages: z.number().int().min(1).max(40),
   status, stage, attempts: z.number().int().min(0).max(3), createdAt: date, updatedAt: date, startedAt: date.nullable(),
   finishedAt: date.nullable(), cancelRequested: z.boolean(), claim: z.object({ token: z.string().uuid(), pid: z.number().int().positive() }).strict().nullable(),
@@ -36,7 +38,7 @@ interface Port {
   config(): Promise<VaultConfig>;
   locked<T>(action: () => Promise<T>): Promise<T>;
   evidence(ids: string[], ceiling: WikiJobCeiling): Promise<void>;
-  compile(input: WikiJobInput, ceiling: WikiJobCeiling): Promise<{ duplicate: boolean; plan: WikiPlan | null }>;
+  compile(input: WikiJobInput, ceiling: WikiJobCeiling, maintenance?: Job['maintenance']): Promise<{ duplicate: boolean; plan: WikiPlan | null }>;
   preview(plan: WikiPlan, ceiling: WikiJobCeiling): Promise<WikiPreview>;
   apply(plan: WikiPlan, ceiling: WikiJobCeiling): Promise<{ pageIds: string[]; commit: string | null }>;
 }
@@ -69,18 +71,54 @@ export class WikiJobs {
     for (const scope of ceiling.scopes) authorize(this.port.principal, 'read', { scope, sensitivity: ceiling.maxSensitivity });
   }
 
-  async enqueue(input: WikiJobInput): Promise<WikiJobStatus> {
+  private async recoverInterrupted(job: Job) {
+    if (job.status !== 'running' || live(job.claim?.pid)) return false;
+    finish(job, job.cancelRequested ? 'cancelled' : 'failed', {
+      code: job.cancelRequested ? 'OPERATION_CANCELLED' : 'DEPENDENCY_UNAVAILABLE', reason: 'worker-interrupted',
+    });
+    await this.store.write(job);
+    return true;
+  }
+
+  // Call under the same writer lock as enqueue and retry. A stale ready
+  // proposal does not prevent the operator from requesting new work.
+  private async activeMaintenance(maintenance: Job['maintenance'], ids: string[], ceiling: WikiJobCeiling) {
+    if (!maintenance) return;
+    const sources = [...ids].sort().join();
+    for (const job of await this.list()) {
+      if (!['queued', 'running', 'ready'].includes(job.status)) continue;
+      const item = await this.owned(job.id);
+      if (item.maintenance?.projectId !== maintenance.projectId || item.maintenance.commit !== maintenance.commit ||
+          item.evidenceIds.join() !== sources || item.ceiling.maxSensitivity !== ceiling.maxSensitivity ||
+          [...item.ceiling.scopes].sort().join() !== [...ceiling.scopes].sort().join()) continue;
+      if (await this.recoverInterrupted(item) || item.cancelRequested) continue;
+      if (item.status === 'ready') {
+        if (!item.plan) continue;
+        try { await this.port.preview(item.plan, item.ceiling); }
+        catch (error) {
+          if (error instanceof AgentMemoryError && error.code === 'VALIDATION_FAILED') continue;
+          throw error;
+        }
+      }
+      return job;
+    }
+  }
+
+  async enqueue(input: WikiJobInput, maintenance?: Job['maintenance']): Promise<WikiJobStatus> {
     await this.authorize(true);
     const validation = z.object({ evidenceIds, maxPages: z.number().int().min(1).max(40).optional() }).strict().safeParse(input);
     if (!validation.success) throw invalid();
     const parsed = validation.data;
     return this.port.locked(async () => {
       const config = await this.authorize(true);
+      const maxSensitivity = maintenance && this.port.principal.maxSensitivity !== 'public' ? 'internal' : this.port.principal.maxSensitivity;
+      const ceiling = ceilingSchema.parse({ scopes: [...new Set(this.port.principal.scopes)], maxSensitivity });
+      const active = await this.activeMaintenance(maintenance, parsed.evidenceIds, ceiling);
+      if (active) return active;
       if ((await this.store.ids()).length >= 100) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Remove completed Wiki jobs before enqueueing more');
-      const ceiling = ceilingSchema.parse({ scopes: [...new Set(this.port.principal.scopes)], maxSensitivity: this.port.principal.maxSensitivity });
       await this.port.evidence(parsed.evidenceIds, ceiling);
       const timestamp = nowIso();
-      const job: Job = { version: 1, id: `wj-${randomUUID().replaceAll('-', '')}`, vaultId: config.vaultId, tenantId: config.tenantId,
+      const job: Job = { ...(maintenance && { maintenance }), version: 1, id: `wj-${randomUUID().replaceAll('-', '')}`, vaultId: config.vaultId, tenantId: config.tenantId,
         ownerId: this.port.principal.id, ceiling, evidenceIds: [...parsed.evidenceIds].sort(), maxPages: parsed.maxPages ?? 20,
         status: 'queued', stage: 'queued', attempts: 0, createdAt: timestamp, updatedAt: timestamp, startedAt: null, finishedAt: null,
         cancelRequested: false, claim: null, error: null, plan: null };
@@ -168,6 +206,8 @@ export class WikiJobs {
       const job = await this.owned(id);
       if (!['failed', 'cancelled'].includes(job.status) || job.attempts >= 3) throw invalid();
       await this.port.evidence(job.evidenceIds, job.ceiling);
+      const active = await this.activeMaintenance(job.maintenance, job.evidenceIds, job.ceiling);
+      if (active) return active;
       job.status = 'queued'; job.stage = 'queued'; job.updatedAt = nowIso(); job.finishedAt = null; job.claim = null;
       job.cancelRequested = false; job.error = null; job.plan = null;
       await this.store.write(job); return view(job);
@@ -221,7 +261,7 @@ export class WikiJobs {
         let result: Awaited<ReturnType<Port['compile']>> | null = null;
         let failure: unknown;
         try {
-          result = await this.port.compile({ evidenceIds: active.evidenceIds, maxPages: active.maxPages }, active.ceiling);
+          result = await this.port.compile({ evidenceIds: active.evidenceIds, maxPages: active.maxPages }, active.ceiling, active.maintenance);
           throwIfCancelled();
           await this.port.locked(async () => {
             const current = await this.owned(active.id);
@@ -280,10 +320,7 @@ export class WikiJobs {
       for (const candidate of await this.store.ids()) {
         let job;
         try { job = await this.owned(candidate, false); } catch (error) { if (error instanceof AgentMemoryError && error.code === 'NOT_FOUND') continue; throw error; }
-        if (job.status === 'running' && !live(job.claim?.pid)) {
-          finish(job, job.cancelRequested ? 'cancelled' : 'failed', { code: job.cancelRequested ? 'OPERATION_CANCELLED' : 'DEPENDENCY_UNAVAILABLE', reason: 'worker-interrupted' });
-          await this.store.write(job);
-        }
+        await this.recoverInterrupted(job);
         // Claim selection needs metadata, not every retained multi-megabyte plan.
         jobs.push({ ...job, plan: null });
       }
@@ -314,8 +351,10 @@ export class WikiJobs {
 export async function invalidateWikiJobPlans(root: string, encryption: EncryptionManager): Promise<void> {
   // Legacy atomic-memory operations support a vault-directory alias. Resolve
   // that already-authorized vault for cache cleanup; public job paths stay strict.
-  const branches = new WikiJobStore(await realpath(root), encryption, 'memory-branches');
-  for (const id of await branches.ids()) await branches.remove(id);
+  for (const directory of ['memory-branches', 'handoffs', 'project-inbox'] as const) {
+    const cache = new WikiJobStore(await realpath(root), encryption, directory);
+    for (const id of await cache.ids()) await cache.remove(id);
+  }
   const store = new WikiJobStore(await realpath(root), encryption);
   for (const id of await store.ids()) {
     // A prior erasure may have destroyed this key before publishing content-free state.

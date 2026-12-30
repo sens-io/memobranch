@@ -278,3 +278,38 @@ async function fixtureBytes(path: string): Promise<number> {
   let bytes = 0; for (const name of await readdir(path)) bytes += await fixtureBytes(join(path, name)); return bytes;
 }
 async function waitFor(check: () => Promise<boolean>) { const end = performance.now() + 5000; while (performance.now() < end) { if (await check().catch(() => false)) return; await delay(10); } throw new Error('Expected live fixture condition'); }
+
+test('shared Git: a temporary loose-object link during fetch is counted and must disappear before use', async t => {
+  const { reader, input, cache } = await gitFixture(t);
+  const directory = join(cache, '.amem', 'git', 'objects', 'ab');
+  const object = join(directory, 'f'.repeat(38)), temporary = join(directory, 'tmp_obj_A1b2C3');
+  const run = GitStore.prototype.run, inspect = fsPromises.lstat;
+  let observed = false, keep = false, fetches = 0;
+  t.mock.method(fsPromises, 'lstat', async (...args: Parameters<typeof inspect>) => {
+    const result = await inspect(...args);
+    if (args[0] === temporary && Number(result?.nlink) === 2) observed = true;
+    return result;
+  });
+  syncBuiltinESMExports();
+  t.mock.method(GitStore.prototype, 'run', async function(this: GitStore, ...args: Parameters<typeof run>) {
+    const result = await run.apply(this, args);
+    if (!args[0].includes('fetch') || this.gitDir !== join(cache, '.amem', 'git')) return result;
+    fetches++;
+    await mkdir(directory, { recursive: true });
+    await writeFile(temporary, 'synthetic loose object');
+    await link(temporary, object);
+    const until = performance.now() + 5000;
+    while (!observed && performance.now() < until) await delay(10);
+    if (!keep) { await rm(temporary); await rm(object); }
+    return result;
+  });
+  try {
+    assert.match(JSON.stringify(await reader.snapshot(input)), /DATED_WIKI_OLD_CANARY/);
+    assert.equal(observed, true, 'the fetch monitor visited the temporary hard link');
+    observed = false; keep = true;
+    await assert.rejects(reader.snapshot(input), { code: 'CONFIG_INVALID' });
+    assert.equal(fetches, 2); assert.equal(observed, true);
+    await assert.rejects(reader.snapshot(input), { code: 'CONFIG_INVALID' });
+    assert.equal(fetches, 2, 'an existing hard link must fail before the next fetch');
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+});

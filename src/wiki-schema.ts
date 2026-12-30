@@ -1,3 +1,4 @@
+import { projectReviewSchema, gitCommit } from './git-project.js';
 import { z } from 'zod';
 import { AgentMemoryError } from './errors.js';
 import { sha256 } from './utils.js';
@@ -35,7 +36,7 @@ export const wikiPageDraftSchema = z.object({
 }).strict();
 
 export const wikiPageMetaSchema = z.object({
-  ...common, id: pageId, type: z.literal('wiki-page'), key, pageType: z.enum(pageTypes), title: clean(300), summary: clean(2000), revision,
+  ...common, projectReview: projectReviewSchema.optional(), id: pageId, type: z.literal('wiki-page'), key, pageType: z.enum(pageTypes), title: clean(300), summary: clean(2000), revision,
   status: z.enum(['active', 'conflicted', 'revoked']), evidence: uniqueArray(evidencePath).min(1), links: uniqueArray(key),
   dependencies: record(key, revision, 100), rules: record(effectiveRuleId, revision, 100), conditions: uniqueArray(clean(4000)), uncertainty: uniqueArray(clean(4000)), expiresAt: date.optional(), originHash: digest.optional(),
 }).strict();
@@ -44,7 +45,9 @@ export const wikiRulesMetaSchema = z.object({ ...common, id: rulesId, type: z.li
 export const wikiReceiptMetaSchema = z.object({ ...common, id: receiptId, type: z.literal('wiki-receipt'), signature: digest, proof: digest, planHash: digest, sourceIds: uniqueArray(evidenceId).min(1), pageKeys: uniqueArray(key).min(1), operation: z.literal('integrate').optional() }).strict();
 
 export const wikiPlanSchema = z.object({
-  version: z.literal(1), vaultId: clean(200), kind: z.enum(['compile', 'file', 'repair', 'merge', 'integrate']), sourceIds: uniqueArray(evidenceId),
+  ordinaryOnly: z.literal(true).optional(),
+  project: z.object({ projectId: digest, commit: gitCommit }).strict().optional(),
+  version: z.literal(1), vaultId: clean(200), kind: z.enum(['compile', 'file', 'repair', 'merge', 'integrate', 'exchange']), sourceIds: uniqueArray(evidenceId),
   snapshot, configHash: digest, contextKeys: uniqueArray(key), ruleIds: uniqueArray(effectiveRuleId), pages: z.array(wikiPageDraftSchema).min(1).max(40), receiptId: receiptId.optional(), proof: digest,
   expectedRevisions: record(key, z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), 40),
   relevantPageVersions: record(key, revision, 100), ruleVersions: record(effectiveRuleId, revision, 100), sourceHashes: record(evidenceId, digest, 100),
@@ -58,6 +61,8 @@ export const wikiPlanSchema = z.object({
     && plan.pages.some(page => page.key === plan.integration!.key && page.pageType !== 'source')), 'Invalid manual plan envelope');
 
 export const wikiQueryResultSchema = z.object({
+  ordinaryOnly: z.literal(true).optional(),
+  project: z.object({ projectId: digest, commit: gitCommit }).strict().optional(),
   answer: body, question: z.string().trim().min(1).max(100_000), uncertainty: uniqueArray(clean(4000)), snapshot, configHash: digest, ruleIds: uniqueArray(effectiveRuleId), ruleVersions: record(effectiveRuleId, revision, 100), generation, proof: digest,
   citations: z.array(z.object({
     key, id: clean(100), path: canonicalPath.refine((path) => path.startsWith('wiki/')), revision,
@@ -65,6 +70,11 @@ export const wikiQueryResultSchema = z.object({
   }).strict()).max(100).refine((citations) => new Set(citations.map((item) => item.key)).size === citations.length),
 }).strict();
 
+/** A source summary may need a separate page for another reviewed checkout.
+ * Its identity always retains the immutable evidence it summarizes. */
+export function sourcePageEvidence(key: string) {
+  return /^source:(ev-[a-f0-9]{12,64})(?::version:[a-f0-9]{24})?$/.exec(key)?.[1];
+}
 export function wikiPageId(key: string): string { return `wp-${sha256(key).slice(0, 24)}`; }
 export function wikiPagePath(key: string): string { return `wiki/pages/${wikiPageId(key)}.md`; }
 export function wikiRulesId(scope: string, sensitivity: string): string { return `wr-${sha256(`${scope}\0${sensitivity}`).slice(0, 24)}`; }
@@ -79,7 +89,7 @@ export function assertWikiDocument(document: MarkdownDocument<Record<string, unk
   const meta = document.meta;
   if (meta.type === 'wiki-page') {
     if (meta.id !== wikiPageId(meta.key as string) || document.path !== wikiPagePath(meta.key as string)) fail();
-    if (meta.pageType === 'source' && (!(meta.key as string).startsWith('source:') || !evidenceId.safeParse((meta.key as string).slice(7)).success)) fail();
+    if (meta.pageType === 'source' && !sourcePageEvidence(meta.key as string)) fail();
   } else {
     if (document.path !== `wiki/.meta/${meta.id}.md`) fail();
     if (meta.type === 'wiki-rules' && meta.id !== wikiRulesId(meta.scope as string, meta.sensitivity as string)) fail();

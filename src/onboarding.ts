@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { isDeepStrictEqual } from 'node:util';
@@ -144,11 +145,12 @@ export async function removeClientSetup(options: ClientSetupOptions & { expected
 /** Launches only the canonical generated server; never executes arbitrary commands
  * found in an existing client file. Only initialization and a read-only tool run.
  */
-export async function verifyClientSetup(options: ClientSetupOptions): Promise<{ valid: true; connected: true; modelConfigured: boolean; automaticMemory: false; version: unknown }> {
+export interface ClientRecallProbe {query:string;maxCharacters?:number}
+export async function verifyClientSetup(options: ClientSetupOptions, recall?: ClientRecallProbe) {
   const preview = await previewClientSetup(options);
   if (preview.change !== 'unchanged') fail('The previewed server is not installed');
-  const version = await probeServer(preview.entry);
-  return { valid: true, connected: true, modelConfigured: preview.diagnostics.modelConfigured, automaticMemory: false, version };
+  const result = await probeServer(preview.entry,recall);
+  return { valid: true as const, connected: true as const, modelConfigured: preview.diagnostics.modelConfigured, automaticMemory: false as const, ...result };
 }
 
 function normalize(options: ClientSetupOptions): Required<ClientSetupOptions> {
@@ -288,23 +290,45 @@ async function atomicPrivateWrite(path: string, text: string): Promise<void> {
   } finally { await rm(temporary, { force: true }); }
 }
 
-async function probeServer(entry: ClientSetupEntry): Promise<unknown> {
+interface ProbeResult {
+ version:unknown;
+ recall?:{transport:'stdio';trigger:'verification';project:'bound'|'unbound';status:string;selected:number;referencesChanged:boolean;expanded:'full'|'budget'|'none'};
+}
+
+/** Exercise only the server shipped with this package and a synthetic vault. */
+export async function probeDemoVault(vaultRoot:string,tenant:string){
+  const entry=makeEntry(vaultRoot,tenant,'read','codex');
+  const result=await probeServer(entry,{query:'Atlas',maxCharacters:12000},true);
+  if(result.recall?.expanded!=='full'||result.recall.selected!==2)fail('Offline retrieval did not return the expected approved records');
+  const pending = await probeServer(entry,{query:'UnapprovedDrillProbe',maxCharacters:12000},true);
+  if (pending.recall?.status !== 'no-match' || pending.recall.selected !== 0) fail('Unexpected result for a pending candidate');
+  return { ...result.recall, pendingExcluded: true as const };
+}
+
+async function probeServer(entry: ClientSetupEntry, recall?: ClientRecallProbe, isolated=false): Promise<ProbeResult> {
+  const maximum=recall?.maxCharacters??12000;
+  if(recall&&(!recall.query?.trim()||recall.query.length>2000||!Number.isSafeInteger(maximum)||maximum<1||maximum>50000))
+    fail('Choose a nonempty query up to 2000 characters and a budget of 1 to 50000');
+  const request=recall&&{query:recall.query,detail:'index',maxCharacters:maximum,limit:8};
+  const decoder=new StringDecoder('utf8');
   // Ensure the same tenant/permission parsing as a fresh real client launch.
   principalFromEnv(entry.env);
-  const child = spawn(entry.command, entry.args, { env: { ...process.env, ...entry.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const env = isolated ? { PATH:process.env.PATH,HOME:process.env.HOME,SystemRoot:process.env.SystemRoot,...entry.env } : {...process.env,...entry.env};
+  const child = spawn(entry.command, entry.args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let closed = false;
   const closedPromise = new Promise<void>((resolveClosed) => child.once('close', () => { closed = true; resolveClosed(); }));
   try {
-    return await new Promise((resolveProbe, rejectProbe) => {
+    return await new Promise<ProbeResult>((resolveProbe, rejectProbe) => {
+      const responseData:ProbeResult={version:null};
       let output = '';
       let received = 0;
       let settled = false;
       const timer = setTimeout(() => finish(new AgentMemoryError('DEPENDENCY_UNAVAILABLE', 'MCP verification timed out; check that the package is built')), 8_000);
-      const finish = (error?: Error, result?: unknown) => {
+      const finish = (error?: Error, result?: ProbeResult) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (error) rejectProbe(error); else resolveProbe(result);
+        if (error) rejectProbe(error); else resolveProbe(result!);
       };
       const send = (message: unknown) => child.stdin.write(`${JSON.stringify(message)}\n`);
       child.on('error', () => finish(new AgentMemoryError('DEPENDENCY_UNAVAILABLE', 'Could not start the packaged MCP server')));
@@ -319,7 +343,7 @@ async function probeServer(entry: ClientSetupEntry): Promise<unknown> {
         if (settled) return;
         received += buffer.length;
         if (received > MAX_CONFIG_BYTES) return finish(new AgentMemoryError('CONTENT_TOO_LARGE', 'MCP verification output exceeded its limit'));
-        output += buffer.toString('utf8');
+        output += decoder.write(buffer);
         for (;;) {
           const newline = output.indexOf('\n');
           if (newline < 0 || settled) break;
@@ -334,7 +358,32 @@ async function probeServer(entry: ClientSetupEntry): Promise<unknown> {
             send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_version', arguments: {} } });
           } else if (response.id === 2) {
             if (!isObject(response.result) || response.result.isError) finish(new AgentMemoryError('AUTHORIZATION_DENIED', 'MCP server could not read the selected vault with the generated identity'));
-            else finish(undefined, response.result);
+            else {
+              responseData.version = response.result;
+              if(!request)finish(undefined,responseData);
+              else send({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'memory_recall',arguments:request}});
+            }
+          } else if(request && (response.id===3||response.id===4)){
+            try{
+              const result=response.result;
+              if(!isObject(result)||result.isError||!Array.isArray(result.content)||typeof result.content[0]?.text!=='string')throw new Error();
+              const body=JSON.parse(result.content[0].text);
+              if(response.id===3){
+                const {status,project,selected,referencesChanged}=body.diagnostic;
+                if(!['compact','budget','project','no-match'].includes(status)||!['bound','unbound'].includes(project)||
+                  !Number.isSafeInteger(selected)||selected<0||selected>8||typeof referencesChanged!=='boolean')throw new Error();
+                responseData.recall={transport:'stdio',trigger:'verification',status,project,selected,referencesChanged,expanded:'none'};
+                if(!selected)finish(undefined,responseData);
+                else{
+                  const {reference}=JSON.parse(body.text.split('\n\n')[0]);
+                  send({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'memory_expand',arguments:{reference,maxCharacters:maximum}}});
+                }
+              }else{
+                if(!responseData.recall||!['budget','full'].includes(body.status)||body.status==='full'&&!body.text)throw new Error();
+                responseData.recall.expanded=body.status;
+                finish(undefined,responseData);
+              }
+            }catch{finish(new AgentMemoryError('DEPENDENCY_UNAVAILABLE','MCP recall verification failed. Check project binding, current access and the selected vault.'));}
           }
         }
       });

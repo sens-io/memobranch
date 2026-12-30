@@ -108,6 +108,7 @@ real transfer quality before relying on it in production.
 | --- | --- | --- |
 | `memory_experience_capture` | `{trace, scope?, sensitivity?}` | write |
 | `memory_experience_prepare` | `{proposal}` with the preparation fields above | read + write |
+| `memory_experience_inspect` | `{validationId, includeSensitive?, includeSecret?}` | read |
 | `memory_experience_export` | `{validationId, confirm:true, includeSensitive?, includeSecret?}` | read + review |
 
 Capture records observations only. Prepare returns a signed proposal without
@@ -164,3 +165,13 @@ HTTP has strict bounded inputs. The validation request alone may use the existin
 16 MiB review allowance; capture/prepare/list/export requests remain at 1 MiB.
 The normal local token, Host/Origin, operation and resource grants apply. No new
 vault schema, cloud account, database, permission grant or required configuration.
+
+## Attach a code review
+
+In a [bound project](project-memory.md), prepare or learn a proposal with an optional `review`. Supply `reviewId`, `rationale`, a full integrated `commit` (use the resulting commit for a squash), and separate `implementation` and `tests` arrays of 1–24 unique relative paths each. Order `traceIds` by failed test, passing retry of that task in another run, then success on at least one other task. Include the actual test observations in each trace's `observedResult`.
+
+Git verifies commit ancestry and compares selected committed files and modes. Uncommitted changes are outside this comparison. The operator reports the rationale and test results. No hosted review service is queried and no commands are taken from traces. Review material and observations are included in validation evidence and plaintext export. Choose sensitivity accordingly.
+
+After a successful host run, validate the **same signed proposal** again with its first evidence ID as `previousValidationId`. Both runs must meet the held-out requirements. Web fills the first ID after a pass and requires a separate confirmation for the repeat. Proposals without a review still use the original single validation.
+
+Check `experienceInspect`, the inspect action under CLI experience, the read-only tool above or the Web validation panel. `passed` refers to the selected run. `ready` includes expiry, the required repeat and file checks. Export still requires current review permission and confirmation. If code or tests change, review the new revision, collect current observations, prepare again and repeat validation. Existing skill copies remain outside the vault.

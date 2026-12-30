@@ -9,6 +9,10 @@ The `memobranch demo` command starts a loopback-only management console. It acce
 
 Use only synthetic data. A crash or forced termination may leave a directory starting with `memobranch-demo-` in the system temporary directory. The demo creates its own master key and disables configured shared sources. It runs with admin access inside its own vault.
 
+## Test an offline client
+
+Use the separate [client check](context-layers.md) with the demo's `--check-client` option to exercise the installed MCP server. It reports approved results, expands one and checks that a pending-only query stays empty. It exits without starting Web or editing client settings.
+
 ## Usage dashboard
 
 Overview shows local cumulative counts for eight operations, split by success, error and access denial. It requires admin permission, all scopes and secret clearance. The dashboard includes retries and counts only operations recorded by local telemetry. Preflight refusals and unrecorded events may be absent. These counters measure operations, not unique users, token consumption or charges. Use the [evaluation reports](../evaluation/README.md) for provider usage.

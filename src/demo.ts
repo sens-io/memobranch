@@ -1,3 +1,4 @@
+import { probeDemoVault } from './onboarding.js';
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -30,7 +31,11 @@ class DemoClient extends LlmClient {
   }
 }
 
-export async function startDemo(port = 0): Promise<WebHandle> {
+export function startDemo(port = 0): Promise<WebHandle> {return openDemo(port,false);}
+export function checkDemoClient() {return openDemo(0,true);}
+async function openDemo(port:number,verify:true):ReturnType<typeof probeDemoVault>;
+async function openDemo(port:number,verify:false):Promise<WebHandle>;
+async function openDemo(port:number,verify:boolean):Promise<WebHandle|Awaited<ReturnType<typeof probeDemoVault>>> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new AgentMemoryError('CONFIG_INVALID', 'Invalid demo port');
   const root = await mkdtemp(resolve(tmpdir(), 'memobranch-demo-'));
   const identity = await lstat(root);
@@ -52,7 +57,12 @@ export async function startDemo(port = 0): Promise<WebHandle> {
     const proposal = { ...defaults, confidence: 1, explicit: true, conditions: [], tags: [], kind: 'fact' as const };
     const approved = await vault.propose({ ...proposal, key: 'Atlas 备份', statement: 'Atlas 的每日备份保留 7 天。' }, [source.evidencePath]);
     await vault.approve(approved.id);
-    await vault.propose({ ...proposal, key: 'Atlas 演练', statement: 'Atlas 每周五在测试环境执行恢复演练。' }, [source.evidencePath]);
+    await vault.propose({ ...proposal, key: verify ? 'Atlas 演练 UnapprovedDrillProbe' : 'Atlas 演练', statement: 'Atlas 每周五在测试环境执行恢复演练。' }, [source.evidencePath]);
+    if(verify){
+      const result=await probeDemoVault(root,(await vault.config()).tenantId);
+      await cleanup();
+      return result;
+    }
     const server = await startWebServer(root, options);
     let stopping: Promise<void> | undefined;
     return { ...server, stop: () => stopping ??= server.stop().then(cleanup) };

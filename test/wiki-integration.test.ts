@@ -12,6 +12,7 @@ import { MemoryVault } from '../src/vault.js';
 import { wikiPageId } from '../src/wiki-schema.js';
 import { importedWikiCaution } from '../src/wiki-import-artifact.js';
 import { integrity, sharedFixture } from './shared-wiki-fixture.js';
+import { projectFixture } from './project-fixture.js';
 import { withFileLock } from '../src/utils.js';
 import type { WikiIntegrationOptions } from '../src/wiki-integration.js';
 import type { Sensitivity } from '../src/types.js';
@@ -256,3 +257,48 @@ test('Wiki integration: complete UTF-8 plan size is bounded before signing and i
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 async function waitFor(check: () => Promise<boolean>) { const end = performance.now() + 10000; while (performance.now() < end) { if (await check().catch(() => false)) return; await delay(10); } throw new Error('Expected actual integration wait'); }
+
+test('project checks distinguish import metadata from human claims on an integrated source', async t => {
+  const data = await fixture(t);
+  const { project } = await projectFixture(t);
+  const v = new MemoryVault(data.caller.root, { project, principal: data.principal, masterKey: '31'.repeat(32) });
+  const { plan, comparison } = await v.wikiIntegrationPrepare(data.input);
+  const origin = comparison.artifact.source.commit.slice(-10);
+  const item = { query: 'Imported compiled Wiki source', required: [{ text: 'Copied compiled Wiki material' }] };
+  const suite = { name: 'Imported summary', actor: data.principal.id, cases: [
+    { ...item, id: 'origin', forbidden: [origin] },
+    { ...item, id: 'not-claim', required: [{ text: origin }] },
+    { ...item, id: 'visible', forbidden: ['Copied compiled Wiki material'] },
+  ] };
+  const preview = await v.projectCheck({ suite, plan });
+  assert.deepEqual(preview.rows.map(row => row.proposed), ['pass', 'missing', 'forbidden']);
+  const applied = await v.wikiApply(plan);
+  assert.deepEqual((await v.projectCheck({ suite })).rows.map(row => row.current), ['pass', 'missing', 'forbidden']);
+  const original = plan.pages.find(p => p.pageType === 'source')!;
+  const merged = await v.wikiMergePrepare({ fromCommit: applied.commit!, pageKey: original.key,
+    expectedRevision: 1, body: original.body, summary: '外部资料副本' });
+  const changed = await v.projectCheck({ suite, plan: merged.plan });
+  assert.deepEqual(changed.rows.map(row => row.proposed), ['pass', 'missing', 'forbidden']);
+  await v.wikiApply(merged.plan);
+  assert.deepEqual((await v.projectCheck({ suite })).rows.map(row => row.current), ['pass', 'missing', 'forbidden']);
+  const exported = await v.wikiBundle({ action: 'export', keys: ['source:' + data.copied.evidenceId] });
+  if (exported.status !== 'preview' || !exported.previewFiles) throw Error();
+  const files = { ...exported.previewFiles };
+  const path = Object.keys(files).find(key => key !== 'index.md')!;
+  files[path] = files[path]!.replace('# Imported compiled Wiki source', 'Preface from reviewer\n\n# Edited summary')
+    .replace('Edited summary\n\n' + importedWikiCaution, 'Edited summary\n\n这是来自外部资料库的副本。');
+  assert.match(files[path]!, /这是来自外部资料库的副本/);
+  const uploaded = await v.wikiBundle({ action: 'return', files });
+  if (uploaded.status !== 'preview') throw Error();
+  const reviewed = await v.wikiBundle({ action: 'return', files, approval: uploaded.approval });
+  if (reviewed.status !== 'proposed') throw Error();
+  const translated = { ...suite, cases: [
+    { ...item, id: 'origin', required: [{ text: '来自外部资料库' }], forbidden: [origin] },
+    { ...item, id: 'not-claim', required: [{ text: origin }] },
+    { ...item, id: 'visible', forbidden: ['来自外部资料库'] },
+  ] };
+  const edited = await v.projectCheck({ suite: translated, plan: reviewed.plan });
+  assert.deepEqual(edited.rows.map(row => row.proposed), ['pass', 'missing', 'forbidden']);
+  await v.wikiApply(reviewed.plan);
+  assert.deepEqual((await v.projectCheck({ suite: translated })).rows.map(row => row.current), ['pass', 'missing', 'forbidden']);
+});

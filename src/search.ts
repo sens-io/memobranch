@@ -179,7 +179,7 @@ export class PersistentSearchIndex {
     return { documents: documents.length, updated, removed, confidentialSkipped, semanticStatus, rebuilt };
   }
 
-  async search(query: string, options: SearchOptions = {}): Promise<SearchResult> {
+  async search(query: string, options: SearchOptions = {}, beforeFilter = false): Promise<SearchResult> {
     throwIfCancelled();
     const principal = options.principal ?? localAdminPrincipal();
     assertTenant(principal, this.config.tenantId);
@@ -227,7 +227,7 @@ export class PersistentSearchIndex {
       .sort((a, b) => b.score - a.score || a.document.path.localeCompare(b.document.path));
 
     const requestedLimit = options.limit ?? 8;
-    const limit = Math.max(1, Math.min(requestedLimit, this.config.limits.maxResults));
+    const limit = beforeFilter ? scored.length : Math.max(1, Math.min(requestedLimit, this.config.limits.maxResults));
     const selected = [...scored];
     const backlinkMap = buildBacklinks(currentDocuments);
     if (options.expandLinks !== false) {
@@ -287,7 +287,7 @@ export class PersistentSearchIndex {
     const verified: SearchHit[] = [];
     let cursor = 0;
     while (verified.length < limit && cursor < selected.length) {
-      const batch = selected.slice(cursor, cursor + limit - verified.length);
+      const batch = selected.slice(cursor, cursor + Math.min(32, limit - verified.length));
       cursor += batch.length;
       const hits = await Promise.all(batch.map(verify));
       verified.push(...hits.filter((hit): hit is SearchHit => hit !== null));

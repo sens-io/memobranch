@@ -6,8 +6,10 @@ import { AgentMemoryError, toAgentMemoryError } from './errors.js';
 import { MaintenanceService } from './maintenance.js';
 import { authorize, localAdminPrincipal, principalFromEnv, type Principal } from './policy.js';
 import { memoryKinds, scopes, sensitivities, type Actor, type MemoryKind, type Scope, type Sensitivity } from './types.js';
+import { contextDetails } from './context-layers.js';
+import { projectFromEnv } from './git-project.js';
 import { MemoryVault } from './vault.js';
-import { startDemo } from './demo.js';
+import { startDemo, checkDemoClient } from './demo.js';
 import { startWebServer } from './web.js';
 
 import { VERSION } from './version.js';
@@ -51,6 +53,10 @@ async function main(): Promise<void> {
     return;
   }
   if (parsed.command === 'demo') {
+    if (!parsed.positionals.length && flagBoolean(parsed,'check-client') && [...parsed.flags.keys()].every(k=>k==='check-client'||k==='json')){
+      print(await checkDemoClient());
+      return;
+    }
     if (parsed.positionals.length || [...parsed.flags.keys()].some(key => key !== 'port')) throw new Error('Demo accepts only --port');
     let stop!: () => void;
     const stopped = new Promise<void>(done => { stop = done; });
@@ -69,7 +75,8 @@ async function main(): Promise<void> {
   const root = resolve(flagString(parsed, 'root') ?? process.cwd());
   const actor = actorFrom(parsed);
   const principal = hasPolicyEnvironment() ? principalFromEnv() : localAdminPrincipal(actor);
-  const vault = new MemoryVault(root, { principal });
+  const projectOptions = projectFromEnv();
+  const vault = new MemoryVault(root, { principal, ...projectOptions });
 
   switch (parsed.command) {
     case 'cloud':
@@ -92,6 +99,27 @@ async function main(): Promise<void> {
           expectedRevision: numberFlag(parsed, 'expected-revision', 0),
         }));
       } else throw new Error('Memory action must be at or validity');
+      return;
+    }
+    case 'bundle': {
+      const [action, ...keys] = parsed.positionals;
+      const directory = requiredFlag(parsed, 'directory');
+      const approval = parsed.flags.has('approval') ? requiredFlag(parsed, 'approval') : undefined;
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      // npx may forward the same interrupt while the publisher is cleaning up.
+      process.on('SIGINT', stop);
+      process.on('SIGTERM', stop);
+      try {
+        await withOperation(controller.signal, async () => {
+          if (action === 'export' && keys.length) print(await vault.wikiBundleDirectory({ action, keys, directory, approval }));
+          else if (action === 'return' && !keys.length) print(await vault.wikiBundleDirectory({ action, directory, approval }));
+          else throw new Error('Choose bundle export <Wiki key...> or bundle return with --directory');
+        });
+      } finally {
+        process.off('SIGINT', stop);
+        process.off('SIGTERM', stop);
+      }
       return;
     }
     case 'obsidian':
@@ -191,6 +219,7 @@ async function main(): Promise<void> {
       const expectedRevision = flagString(parsed, 'expected-revision');
       print(await runIntegrationSetup(action as 'preview' | 'apply' | 'verify' | 'remove', {
         client, configPath: resolve(flagString(parsed, 'config') ?? defaultConfig), vaultRoot: root, permissions,
+        ...(action==='verify'&&parsed.flags.has('query')&&{probe:{query:requiredFlag(parsed,'query'),maxCharacters:numberFlag(parsed,'max-chars',12000)}}),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
       }));
       return;
@@ -292,6 +321,14 @@ async function main(): Promise<void> {
         file ? await readImportPreview(file) : undefined));
       return;
     }
+    case 'expand': {
+      if (parsed.positionals.length !== 1) throw new Error('Choose one context reference');
+      print(await vault.expand({ reference:parsed.positionals[0],
+        maxCharacters:numberFlag(parsed, 'max-chars', 12_000),
+        ...(parsed.flags.has('max-tokens') && { maxTokens:numberFlag(parsed, 'max-tokens',1) }),
+        includeSensitive:flagBoolean(parsed,'include-sensitive'),includeSecret:flagBoolean(parsed,'include-secret') }));
+      return;
+    }
     case 'recall':
       print(await vault.recall(requiredText(parsed.positionals.join(' '), 'A recall query is required'), {
         ...searchOptions(parsed), ...contextBudget(parsed), adaptive: flagBoolean(parsed, 'adaptive'),
@@ -299,9 +336,11 @@ async function main(): Promise<void> {
       return;
     case 'context': {
       const query = requiredText(parsed.positionals.join(' '), 'A context query is required');
-      const context = await vault.contextDetailed(query, { ...searchOptions(parsed), ...contextBudget(parsed) });
-      if (parsed.flags.has('json')) print({ context: context.text, ...context });
-      else process.stdout.write(`${context.text}\n`);
+      const options = { ...searchOptions(parsed), ...contextBudget(parsed) };
+      if (parsed.flags.has('json')) {
+        const context = await vault.contextDetailed(query, options);
+        print({ context: context.text, ...context });
+      } else process.stdout.write(`${await vault.context(query, options)}\n`);
       return;
     }
     case 'ask': {
@@ -332,10 +371,10 @@ async function main(): Promise<void> {
     case 'experience': {
       const args = parsed;
       const action = args.positionals[0];
-      if (!['capture', 'prepare', 'learn', 'export'].includes(action ?? '')) {
-        throw new Error('Experience actions: capture, prepare, learn, export. Validation requires a trusted host callback through the library; no executable/module path is accepted.');
+      if (!['capture', 'prepare', 'learn', 'inspect', 'export'].includes(action ?? '')) {
+        throw new Error('Experience actions: capture, prepare, learn, inspect, export. Validation requires a trusted host callback through the library; no executable/module path is accepted.');
       }
-      authorize(vault.principal, action === 'export' ? 'review' : 'write');
+      authorize(vault.principal, action === 'export' ? 'review' : action === 'inspect' ? 'read' : 'write');
       await vault.config();
       const controller = new AbortController();
       const stop = () => controller.abort();
@@ -343,7 +382,9 @@ async function main(): Promise<void> {
       try {
         await withOperation(controller.signal, async () => {
           const selection = { includeSensitive: flagBoolean(args, 'include-sensitive'), includeSecret: flagBoolean(args, 'include-secret') };
-          if (action === 'export') {
+          if (action === 'inspect') {
+            print(await vault.experienceInspect(requiredPositional(args, 1, 'validation evidence ID'), selection));
+          } else if (action === 'export') {
             print(await vault.experienceExport(requiredPositional(args, 1, 'validation evidence ID'), {
               ...selection, confirm: flagBoolean(args, 'confirm'),
             }));
@@ -370,6 +411,50 @@ async function main(): Promise<void> {
     case 'wiki':
       await wikiCommand(vault, parsed);
       return;
+    case 'project': {
+      if (parsed.positionals[0] === 'status') print(await vault.projectStatus());
+      else if (parsed.positionals[0] === 'review') print(await vault.reviewProject(await readImportPreview(requiredFlag(parsed, 'file'))));
+      else throw new Error('Use project status or project review --file FILE');
+      return;
+    }
+    case 'inbox': {
+      if (parsed.positionals.length === 1 && parsed.positionals[0] === 'list') print(await vault.projectImpact({ action:'list' }));
+      else if (!parsed.positionals.length) print(await vault.projectImpact(await readImportPreview(requiredFlag(parsed,'file'))));
+      else throw new Error('Use inbox list or inbox --file ACTION.json');
+      return;
+    }
+    case 'check-memory': {
+      const ci = flagBoolean(parsed,'ci');
+      try {
+        const suite = await readImportPreview(requiredFlag(parsed, 'file'), 9 * 1_048_576);
+        const prior = flagString(parsed,'baseline'), proposal = flagString(parsed,'plan');
+        if (parsed.positionals.length || (parsed.flags.has('baseline') && !prior) || (parsed.flags.has('plan') && !proposal)) throw new Error('Expected local files');
+        const document = proposal ? await readImportPreview(proposal,9 * 1_048_576) : undefined;
+        const plan = document && typeof document === 'object' && 'plan' in document ? document.plan : document;
+        const result = await vault.projectCheck({ suite, ...(prior && { baseline:await readImportPreview(prior,9 * 1_048_576) }),
+          ...(proposal && { plan }) });
+        if (ci) print({ current:result.current, ...(result.proposed && { proposed:result.proposed }) });
+        else if (flagBoolean(parsed,'snapshot')) print(result.baseline);
+        else print(result);
+        if ((result.proposed ?? result.current).failed) process.exitCode = 1;
+      } catch (error) {
+        if (!ci) throw error;
+        print({ error:'Project checks unavailable' }); process.exitCode = 2;
+      }
+      return;
+    }
+    case 'handoff': {
+      const [action, id, ...rest] = parsed.positionals;
+      if (action === 'save' && !id) {
+        const payload = await readImportPreview(requiredFlag(parsed, 'file'));
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload) || 'action' in payload || 'confirm' in payload) throw new Error('Expected only task fields');
+        print(await vault.handoff({ ...payload, action, confirm: flagBoolean(parsed, 'confirm') }));
+      } else if (action === 'list' && !id) print(await vault.handoff({ action }));
+      else if (id && !rest.length && (action === 'discard' || action === 'resume')) {
+        print(await vault.handoff({ action, id, ...(action === 'discard' && { confirm: flagBoolean(parsed, 'confirm') }) }));
+      } else throw new Error('Use handoff list, save, resume or discard');
+      return;
+    }
     case 'branch': {
       const file = requiredFlag(parsed, 'file');
       if (file === '-') throw new Error('Branch actions require a local JSON file');
@@ -384,7 +469,7 @@ async function main(): Promise<void> {
       return;
     case 'web': {
       if (parsed.flags.has('host')) throw new Error('Web management binds only to 127.0.0.1; --host is not supported');
-      const handle = await startWebServer(root, { principal, port: numberFlag(parsed, 'port', 0) });
+      const handle = await startWebServer(root, { principal, ...projectOptions, port: numberFlag(parsed, 'port', 0) });
       print({ status: 'web', url: handle.url, token: handle.token, notice: 'Enter this token in the browser. Keep it private; restart rotates it.' });
       await new Promise<void>((resolveStop) => {
         const stop = () => { void handle.stop().finally(resolveStop); };
@@ -843,7 +928,8 @@ function numberFlag(args: ParsedArgs, name: string, fallback: number): number {
 }
 
 function contextBudget(args: ParsedArgs) {
-  return { maxCharacters: numberFlag(args, 'max-chars', 12_000),
+  if (args.flags.has('detail')) requiredFlag(args, 'detail');
+  return { detail:enumFlag(args,'detail',contextDetails,'full'),maxCharacters: numberFlag(args, 'max-chars', 12_000),
     ...(args.flags.has('max-tokens') ? { maxTokens: numberFlag(args, 'max-tokens', 1) } : {}),
     ...(args.flags.has('resident-share') ? { residentShare: numberFlag(args, 'resident-share', 0.25) } : {}) };
 }
@@ -893,7 +979,9 @@ Usage:
   amem mcp  (stdio, uses AMEM_VAULT)
   amem init [path] [--name NAME]
   amem config [migrate] | policy | version
+  amem demo --check-client
   amem setup [preview|apply|verify|remove] [--client claude-code|cursor|openclaw|codex] [--config PATH] --root VAULT
+    verify optionally takes --query TEXT and --max-chars N to test approved memory and expansion
     apply/remove require --expected-revision HASH; --permissions read,write is explicit opt-in
   amem capture <text|-> [--extract] [--scope SCOPE] [--sensitivity LEVEL]
   amem extract <evidence-id>
@@ -905,9 +993,13 @@ Usage:
   amem profile | suggestions [--offset N] [--limit N]
   amem feedback <memory-id> helpful|harmful --expected-revision N
   amem impact <page-key> [--at ISO_TIMESTAMP]
+  amem project status | project review --file FILE  (host AMEM_PROJECT_ROOT, optional AMEM_PROJECT_WORKTREE and AMEM_PROJECT_MODE)
   amem debug-recall <query> [--receipt FILE] [--adaptive] [--limit N] [--max-chars N]
-  amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
-  amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
+  amem expand <reference> [--max-chars N] [--max-tokens N]
+  amem recall <query> [--detail full|auto|overview|index] [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
+  amem context <query> [--detail full|auto|overview|index] [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
+  amem bundle export <Wiki key...> --directory NEW_FOLDER [--approval DIGEST]
+  amem bundle return --directory EDITED_FOLDER [--approval DIGEST]
   amem obsidian export|return <page-key> --file NOTE.md [--approval DIGEST]
   amem migrate-agent --file FILE [--scope user] [--sensitivity internal] [--approval DIGEST]
   amem import sync|watch <directory> [--git] [--confirm] [--interval-ms 30000]
@@ -925,10 +1017,14 @@ Usage:
   amem experience capture --file TRACE.json [--scope project] [--sensitivity internal]
   amem experience learn --file LESSON.json [--include-sensitive] [--include-secret]
   amem experience prepare --file PROPOSAL.json [--include-sensitive] [--include-secret]
+  amem experience inspect <validation-evidence-id> [--include-sensitive] [--include-secret]
   amem experience export <validation-evidence-id> --confirm [--include-sensitive] [--include-secret]
     Validation requires a trusted host library callback; export returns files as JSON, never installs or executes.
   amem memory at <ISO> [--key KEY] [--include-unknown] [--offset N] [--limit N]
   amem memory validity <memory-id> --from ISO|unknown --until ISO|unknown --expected-revision N --confirm
+  amem inbox list | inbox --file ACTION.json
+  amem check-memory --file SUITE.json [--baseline SNAPSHOT.json] [--plan PLAN.json] [--ci | --snapshot]
+  amem handoff save --file TASK.json --confirm | handoff list | handoff resume ID | handoff discard ID --confirm
   amem branch --file ACTION.json
   amem doctor | recover | reindex [--semantic] | maintenance
   amem remote set <url> [--name origin] [--branch main] [--push]
@@ -975,6 +1071,11 @@ Wiki planning is not applied by default; catalog, rules, query, and lint do not 
 }
 
 main().catch((error: unknown) => {
+  const request = parseArgs(process.argv.slice(2));
+  if (request.command === 'check-memory' && flagBoolean(request,'ci')) {
+    print({ error:'Project checks unavailable' }); process.exitCode = 2;
+    return;
+  }
   const normalized = toAgentMemoryError(error);
   process.stderr.write(`${JSON.stringify(normalized.toJSON())}\n`);
   process.exitCode = normalized.exitCode;

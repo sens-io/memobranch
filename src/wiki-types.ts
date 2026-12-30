@@ -4,6 +4,7 @@ import type { WikiMergeOrigin } from './wiki-merge.js';
 import type { WikiIntegrationOrigin } from './wiki-integration.js';
 
 export interface WikiReviewVersion {
+  projectReview?: import('./git-project.js').ProjectReview;
   revision: number;
   body: string;
   status: WikiPageMeta['status'];
@@ -46,6 +47,7 @@ export interface WikiPageDraft {
 }
 
 export interface WikiPageMeta {
+  projectReview?: import('./git-project.js').ProjectReview;
   id: string;
   type: 'wiki-page';
   key: string;
@@ -95,9 +97,11 @@ export interface WikiReceiptMeta {
 }
 
 export interface WikiPlan {
+  ordinaryOnly?: true | undefined;
+  project?: { projectId: string; commit: string } | undefined;
   version: 1;
   vaultId: string;
-  kind: 'compile' | 'file' | 'repair' | 'merge' | 'integrate';
+  kind: 'compile' | 'file' | 'repair' | 'merge' | 'integrate' | 'exchange';
   sourceIds: string[];
   snapshot: Record<string, string>;
   configHash: string;
@@ -149,6 +153,8 @@ export interface WikiCitation {
 }
 
 export interface WikiQueryResult {
+  ordinaryOnly?: true | undefined;
+  project?: WikiPlan['project'];
   answer: string;
   citations: WikiCitation[];
   uncertainty: string[];
