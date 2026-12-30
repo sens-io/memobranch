@@ -192,9 +192,11 @@ export class WikiEngine {
     authorize(this.port.principal, 'review', { tenantId: config.tenantId });
     await this.verify(plan, 'plan');
     let importedBounds: WikiImportRestrictions[] = [];
+    let validateExchange = () => {};
     let duplicate = false;
     const replay = (): string[] => { duplicate = true; return []; };
     const validateSupport = () => {
+      validateExchange();
       if (plan.merge) assertMergeTime(plan.merge);
       if (plan.integration) assertWikiIntegrationTime(plan.integration);
       for (const boundary of importedBounds) assertWikiImportTime(boundary);
@@ -220,6 +222,17 @@ export class WikiEngine {
       this.assertConfig(state, plan.configHash);
       this.assertSnapshot(state, plan.snapshot);
       const pages = await this.prepare(state, plan, 'review');
+      if (plan.kind === 'exchange') {
+        const actor = stable(this.port.principal);
+        validateExchange = () => {
+          if (actor !== stable(this.port.principal)) fail('Exchange approver changed');
+          for (const {meta} of pages) {
+            authorize(this.port.principal,'review',{...meta,tenantId:state.config.tenantId});
+            if (meta.expiresAt && Date.parse(meta.expiresAt) <= Date.now()) fail('Edited page expired before approval');
+          }
+        };
+        validateExchange();
+      }
       importedBounds = unique(pages.flatMap(page => page.meta.evidence)).flatMap(path => state.imports.get(path) ?? []);
       const changed = pages.filter((page) => {
         const old = state.pages.get(page.meta.key);
@@ -399,6 +412,77 @@ export class WikiEngine {
   async referencePages(options: { includeSensitive?: boolean; includeSecret?: boolean } = {}): Promise<Array<MarkdownDocument<MemoryMeta | WikiPageMeta>>> {
     const state = await this.load('read', false, options);
     return [...state.eligible.values()].map(page => required(state.documents.get(page.path), 'Wiki page is unavailable') as unknown as MarkdownDocument<MemoryMeta | WikiPageMeta>);
+  }
+
+  /** Only selected current documents leave the vault. Bind their complete
+   * support, including non-exported dependencies, to the review. */
+  async bundleSelection(keys: string[]) {
+    const state = await this.load('read',false,{});
+    state.ordinaryOnly = true;
+    await this.screenProject(state);
+    const selected: Page[] = [];
+    const support = new Map<string,Page>();
+    const evidence = new Map<string,Evidence>();
+    const pending = [...keys];
+    const deadlines: number[] = [];
+    for (const key of pending) {
+      if (support.has(key)) continue;
+      const page = required(state.eligible.get(key),'Selected page or support is no longer current');
+      if (page.meta.status !== 'active' || !['public','internal'].includes(page.meta.sensitivity)) fail('Select active non-confidential pages');
+      support.set(key,page);
+      const meta = state.documents.get(page.path)!.meta;
+      if (keys.includes(key)) {
+        if (meta.type !== 'wiki-page' || key.startsWith('legacy:')) fail('Select compiled Wiki pages');
+        selected.push(page);
+      }
+      if (page.meta.expiresAt) deadlines.push(Date.parse(page.meta.expiresAt));
+      if (meta.type === 'memory' && typeof meta.validUntil === 'string') deadlines.push(Date.parse(meta.validUntil));
+      for (const path of page.meta.evidence) {
+        const source = required(state.documents.get(path),'Source unavailable');
+        if (source.meta.type !== 'evidence') fail('Invalid source');
+        evidence.set(path,source as unknown as Evidence);
+        const boundary = state.imports.get(path);
+        if (boundary?.expiresAt) deadlines.push(Date.parse(boundary.expiresAt));
+      }
+      pending.push(...page.meta.links,...Object.keys(page.meta.dependencies));
+    }
+    const labels = restrictions(selected.map(page=>page.meta));
+    const digest = sha256(stable({vault:state.config, project:state.project && [state.project.projectId,state.project.commit],
+      support:[...support.values()].map(p=>state.documents.get(p.path)), evidence:[...evidence.values()].map(s=>s.meta),
+      rules:state.rules,keys}));
+    const validate = () => {
+      throwIfCancelled();
+      if (deadlines.some(time=>time<=Date.now())) fail('Selected Wiki support expired');
+      for(const {meta} of support.values()) authorize(this.port.principal,'read',{...meta, tenantId:state.config.tenantId});
+    };
+    await state.project?.validate();
+    validate();
+    return {pages:selected,evidence,labels,digest,validate,project:state.project,tenantId:state.config.tenantId,
+      limit:state.config.limits.maxContentCharacters};
+  }
+
+  /** A returned note is an exact human edit. It must not invoke an LLM,
+   * approve itself, ingest unrelated pages or bypass the signed review. */
+  async proposeBundle(keys:string[],digest:string,edits:{key:string;body:string}[], evidenceId:string) {
+    const selection = await this.bundleSelection(keys);
+    if (digest !== selection.digest) fail('Exchange source changed. Export again');
+    const state = await this.load('write',false,{});
+    state.ordinaryOnly = true;
+    state.sourceIds = [evidenceId];
+    await this.screenProject(state,selection.project);
+    const drafts = edits.map(({key,body}):WikiPageDraft=>{
+      const {meta} = required(state.eligible.get(key),'Edited page unavailable');
+      if (!keys.includes(key) || meta.status !== 'active') fail('Only selected active pages may be edited');
+      const evidenceIds=meta.evidence.map(path=>required(selection.evidence.get(path),'Unavailable original evidence').meta.id);
+      return {key,body,title:meta.title,pageType:meta.pageType,summary:meta.summary,
+        status:'active',links:meta.links,evidenceIds:unique([...evidenceIds,evidenceId]),conditions:meta.conditions,
+        uncertainty:meta.uncertainty,expiresAt:meta.expiresAt};
+    });
+    const plan=await this.makePlan(state,'exchange',drafts,keys,[evidenceId]);
+    await this.prepare(state,plan,'read');
+    await state.project?.validate();
+    selection.validate();
+    return plan;
   }
 
   /** A correction remains a proposal, grounded in a separately captured human instruction. */
@@ -900,7 +984,11 @@ export class WikiEngine {
       const old = state.pages.get(draft.key);
       if (old && !state.eligible.has(draft.key)) fail('Cannot overwrite withdrawn or invalid Wiki knowledge');
       if (old && old.meta.pageType !== draft.pageType) fail('A Wiki page purpose cannot change in place');
-      const context = unique([...consulted, ...(old ? [old] : [])]);
+      // A manual round trip used only the selected pages. The signed manifest
+      // still checks all catalog versions for changed dependents on apply.
+      const context = plan.kind === 'exchange' && old
+        ? [old, ...Object.keys(old.meta.dependencies).map(key => required(state.eligible.get(key),'Previous dependency unavailable'))]
+        : unique([...consulted, ...(old ? [old] : [])]);
       const declared = draft.evidenceIds.map((id) => required(state.evidence.get(id), 'Wiki draft evidence is unavailable'));
       if (draft.evidenceIds.some((id) => !availableEvidence.has(id))) fail('Wiki draft cites evidence outside its input context');
       if (!declared.length) fail('Every Wiki page requires immutable evidence');

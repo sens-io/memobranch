@@ -1,0 +1,353 @@
+import { join } from 'node:path';
+import { mkdir, readdir, readFile, lstat, symlink, writeFile } from 'node:fs/promises';
+import { startWebServer } from '../src/web.js';
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { parse } from 'yaml';
+import { MemoryVault, localAdminPrincipal } from '../src/index.js';
+import { wikiPageId } from '../src/wiki-schema.js';
+import { wikiLocalLinks } from '../src/wiki-links.js';
+import { masterKey, projectFixture } from './project-fixture.js';
+
+const invalid = { code: 'VALIDATION_FAILED' };
+const main = 'entity:atlas',
+  guide = 'concept:guide',
+  keys = [main, guide],
+  first = wikiPageId(main) + '.md',
+  second = wikiPageId(guide) + '.md';
+async function linked(t: TestContext, inline = true) {
+  const f = await projectFixture(t),
+    v = f.vault;
+  const id = String((await f.capture()).meta.id),
+    source = 'source:' + id;
+  const expiresAt = new Date(Date.now() + 86400000).toISOString();
+  let calls = 0;
+  f.llm.wiki = async <T>(op: string) => {
+    calls++;
+    if (op !== 'compile') throw Error('No provider calls during exchange');
+    const base = {
+      evidenceIds: [id],
+      uncertainty: ['Unconfirmed & local'],
+      conditions: ['For the test site [only]'],
+      expiresAt,
+      status: 'active',
+    };
+    return {
+      pages: [
+        {
+          ...base,
+          key: source,
+          title: 'Guide source',
+          pageType: 'source',
+          summary: 'Not selected',
+          links: [],
+          body: 'Do not copy this raw excerpt',
+        },
+        {
+          ...base,
+          key: main,
+          title: 'Atlas [A] (2026)',
+          pageType: 'entity',
+          summary: 'Local port',
+          links: [guide, source],
+          body: 'The Atlas port is 4100.' + (inline ? ' [Guide](' + second + '#server)' : ''),
+        },
+        {
+          ...base,
+          key: guide,
+          title: '指南 🚀',
+          pageType: 'concept',
+          summary: 'Local only',
+          links: [main],
+          body: '# Server\n\nFor the local server only.',
+        },
+      ],
+    } as T;
+  };
+  await v.wikiIngest({ evidenceIds: [id], apply: true });
+  const head = await f.vaultHead();
+  const preview = await v.wikiBundle({ action: 'export', keys });
+  if (preview.status !== 'preview') throw Error();
+  const result = await v.wikiBundle({ action: 'export', keys: [...keys].reverse(), approval: preview.approval });
+  if (result.status !== 'exported') throw Error();
+  const changes = {
+    ...result.files,
+    [first]: result.files[first]!.replace('port is 4100.', 'port is 4100 for development.'),
+    [second]: result.files[second]!.replace('For the local server only.', 'Local server only. 测试环境。'),
+  };
+  return { ...f, v, id, source, head, preview, result, changes, expiresAt, modelCalls: () => calls };
+}
+
+test('portable pages preserve YAML 1.2 metadata, relative internal links and original evidence while excluding all unselected bodies', async (t) => {
+  const { head, vaultHead, result, preview, id, modelCalls, expiresAt } = await linked(t);
+  assert.equal(await vaultHead(), head);
+  assert.equal(modelCalls(), 1);
+  assert.equal(preview.pages.length, 2);
+  assert.equal(preview.pages.find((p) => p.key === main)?.omittedLinks, 1);
+  assert.ok(!('files' in preview));
+  assert.deepEqual(preview.previewFiles, result.files);
+  assert.match(preview.notice, /plaintext/);
+  assert.deepEqual(Object.keys(result.files).sort(), ['index.md', first, second].sort());
+  const front = (name: string) => parse(result.files[name]!.split('---\n')[1]!, { schema: 'core' });
+  assert.equal(front('index.md').okf_version, '0.3');
+  assert.deepEqual(wikiLocalLinks(result.files['index.md']!.split('---\n')[2]!).sort(), [first, second].sort());
+  assert.equal(front(first).type, 'entity');
+  assert.equal(front(second).title, '指南 🚀');
+  assert.equal(front(first).sources[0].id, id);
+  assert.ok(front(first).sources[0].resource);
+  assert.equal(front(first).stale_after, expiresAt);
+  assert.equal(front(first).generated.at, result.pages.find((p) => p.key === main)!.updatedAt);
+  assert.ok(wikiLocalLinks(result.files[first]!.split('---\n')[2]!).includes(second));
+  assert.ok(wikiLocalLinks(result.files[second]!.split('---\n')[2]!).includes(first));
+  assert.doesNotMatch(JSON.stringify(result), /Do not copy|Project Atlas listens|git\\+file|Guide source/);
+});
+
+test('review two edits with no model calls, store immutable evidence once, then explicitly approve a single dependent-aware plan', async (t) => {
+  const { v, head, vaultHead, changes, modelCalls } = await linked(t);
+  const request = { action: 'return', files: changes };
+  const inspected = await v.wikiBundle(request);
+  if (inspected.status !== 'preview') throw Error();
+  assert.equal(inspected.edits.length, 2);
+  assert.ok(inspected.edits.every((edit) => edit.diff.added > 0));
+  assert.equal(await vaultHead(), head);
+  const received = await v.wikiBundle({ ...request, approval: inspected.approval });
+  if (received.status !== 'proposed') throw Error();
+  assert.equal(received.plan.kind, 'exchange');
+  assert.equal(received.plan.pages.length, 2);
+  assert.ok(received.plan.sourceIds.includes(received.evidenceId));
+  assert.equal((await v.get(received.evidenceId)).meta.type, 'evidence');
+  const afterCapture = await vaultHead();
+  assert.notEqual(afterCapture, head);
+  assert.doesNotMatch((await v.get(wikiPageId(main))).body, /for development/);
+  const duplicate = await v.wikiBundle({ ...request, approval: inspected.approval });
+  assert.equal(duplicate.status, 'proposed');
+  assert.equal(await vaultHead(), afterCapture);
+  const preview = await v.wikiPreview(received.plan);
+  assert.equal(preview.pages.filter((p) => p.operation === 'update').length, 2);
+  assert.match(preview.pages.find((p) => p.key === main)!.after.body, /for development/);
+  await assert.rejects(v.wikiApply({ ...received.plan, kind: 'repair' }), invalid);
+  const applied = await v.wikiApply(received.plan);
+  assert.equal(applied.pageIds.length, 2);
+  const current = await v.get(wikiPageId(guide));
+  assert.match(current.body, /测试环境/);
+  assert.match(current.body, /Local server only/);
+  assert.doesNotMatch(current.body, /For the local server only/);
+  assert.equal(current.meta.revision, 2);
+  assert.deepEqual(current.meta.conditions, ['For the test site [only]']);
+  assert.ok((current.meta.evidence as string[]).some((p) => p.includes(received.evidenceId)));
+  assert.doesNotMatch(current.body, /Back to index|retained context/);
+  await assert.rejects(v.wikiBundle(request), invalid);
+  await assert.rejects(v.wikiApply(received.plan), invalid);
+  assert.equal(modelCalls(), 1);
+});
+
+test('selective export reports omitted relations and never includes an unselected body, even after round trip', async (t) => {
+  const { v } = await linked(t, false);
+  const selection = { action: 'export', keys: [main] };
+  const preview = await v.wikiBundle(selection);
+  if (preview.status !== 'preview') throw Error();
+  assert.equal(preview.pages[0]!.omittedLinks, 2);
+  const done = await v.wikiBundle({ ...selection, approval: preview.approval });
+  if (done.status !== 'exported') throw Error();
+  assert.equal(Object.keys(done.files).length, 2);
+  assert.doesNotMatch(JSON.stringify(done), /指南|For the local server only/);
+  const files = Object.fromEntries(
+    Object.entries(done.files).map(([path, s]) => [path, s.replace('4100.', '4100 here.').replaceAll('\n', '\r\n')])
+  );
+  const proposed = await v.wikiBundle({ action: 'return', files });
+  if (proposed.status !== 'preview') throw Error();
+  const reviewed = await v.wikiBundle({ action: 'return', files, approval: proposed.approval });
+  if (reviewed.status !== 'proposed') throw Error();
+  assert.ok((await v.wikiPreview(reviewed.plan)).affectedPageKeys.includes(guide));
+});
+
+test('selection, links, metadata, proof, current scope, version and changed files are checked again before capture', async (t) => {
+  const { v, result, changes, preview, head, vaultHead, tenant, project, commit, fact } = await linked(t);
+  const request = { action: 'return', files: changes };
+  const proposal = await v.wikiBundle(request);
+  if (proposal.status !== 'preview') throw Error();
+  for (const input of [
+    { action: 'export', keys: [main] },
+    { action: 'export', keys: [main, main] },
+    { action: 'export', keys, approval: proposal.approval },
+    { action: 'export', keys, approval: preview.approval, directory: 'not allowed' },
+    { action: 'return', files: result.files },
+    { action: 'return', files: { ...changes, 'extra.md': 'not selected' } },
+    {
+      action: 'return',
+      files: { ...changes, [first]: changes[first]!.replace('scope: "project"', 'scope: "public"') },
+    },
+    { action: 'return', files: { ...changes, [second]: changes[second]!.replace('index.md', 'other.md') } },
+    {
+      action: 'return',
+      files: { ...changes, [first]: changes[first]!.replace('for development', '[outside](../private.md)') },
+    },
+    {
+      action: 'return',
+      files: { ...changes, [second]: changes[second]!.replace('测试', '错误') },
+      approval: proposal.approval,
+    },
+    { action: 'return', files: { ...changes, 'index.md': changes['index.md']! + 'changed' } },
+    {
+      action: 'return',
+      files: { ...changes, [first]: changes[first]!.replace('for development', '<!-- MEMOBRANCH_WIKI_LINKS -->') },
+    },
+    {
+      action: 'return',
+      files: { ...changes, [first]: changes[first]!.replace('for development', '<b>modified</b>') },
+    },
+  ])
+    await assert.rejects(v.wikiBundle(input), invalid);
+  const readOnly = new MemoryVault(v.root, {
+    project,
+    masterKey,
+    principal: { ...localAdminPrincipal(), id: 'someone', tenantId: tenant, permissions: ['read'] },
+  });
+  await assert.rejects(readOnly.wikiBundle({ action: 'export', keys, approval: preview.approval }), invalid);
+  await assert.rejects(readOnly.wikiBundle(request), { code: 'AUTHORIZATION_DENIED' });
+  const before = await v.wikiBundle(request);
+  assert.equal(before.status, 'preview');
+  await commit('guide.md', fact(4200));
+  await assert.rejects(v.wikiBundle({ ...request, approval: proposal.approval }), invalid);
+  await assert.rejects(v.wikiBundle({ action: 'export', keys, approval: preview.approval }), invalid);
+  assert.equal(await vaultHead(), head);
+});
+
+test('revoked sources, private notes, stale approvals and expired support never become plaintext exports', async (t) => {
+  const { v, expiresAt, preview, source, changes } = await linked(t);
+  const now = Date.now;
+  try {
+    Date.now = () => Date.parse(expiresAt) + 1;
+    await assert.rejects(v.wikiBundle({ action: 'export', keys, approval: preview.approval }), invalid);
+  } finally {
+    Date.now = now;
+  }
+  await v.wikiRevoke(source, 'withdraw');
+  await assert.rejects(v.wikiBundle({ action: 'return', files: changes }), invalid);
+  await assert.rejects(v.wikiBundle({ action: 'export', keys }), invalid);
+  const f = await projectFixture(t);
+  const secret = await f.vault.capture({
+    content: 'Private note',
+    sensitivity: 'secret',
+    scope: 'user',
+    extract: false,
+  });
+  await f.vault.wikiIngest({ evidenceIds: [secret.evidenceId], apply: true });
+  await assert.rejects(f.vault.wikiBundle({ action: 'export', keys: ['source:' + secret.evidenceId] }), invalid);
+});
+
+test('CLI publishes a new folder once, checks the preview destination and captures edited pages without overwriting originals', async (t) => {
+  const { root, v, cli, vaultHead, head } = await linked(t);
+  const folder = join(root, 'Shared notes');
+  const args = ['bundle', 'export', ...keys, '--directory', folder];
+  const preview = await cli(...args);
+  await assert.rejects(lstat(folder), { code: 'ENOENT' });
+  await assert.rejects(
+    cli('bundle', 'export', ...keys, '--directory', folder + '-second', '--approval', preview.approval)
+  );
+  await assert.rejects(cli('bundle', 'export', ...keys, '--directory', join(v.root, 'wiki', 'extra')));
+  assert.equal(await vaultHead(), head);
+  const done = await cli(...args, '--approval', preview.approval);
+  assert.equal(done.status, 'exported');
+  assert.deepEqual((await readdir(folder)).sort(), ['index.md', first, second].sort());
+  assert.equal((await lstat(folder)).mode & 0o077, 0);
+  assert.equal((await lstat(join(folder, first))).mode & 0o077, 0);
+  await assert.rejects(cli(...args, '--approval', preview.approval));
+  const path = join(folder, first);
+  const change = (await readFile(path, 'utf8')).replace('port is 4100.', 'port is 4100 here.');
+  await writeFile(path, change);
+  const returned = ['bundle', 'return', '--directory', folder];
+  const inspect = await cli(...returned);
+  assert.equal(inspect.edits.length, 1);
+  assert.equal(await vaultHead(), head);
+  await writeFile(path, change.replace('here', 'instead'));
+  await assert.rejects(cli(...returned, '--approval', inspect.approval));
+  assert.equal(await vaultHead(), head);
+  await writeFile(path, change);
+  const result = await cli(...returned, '--approval', inspect.approval);
+  assert.equal(result.status, 'proposed');
+  assert.doesNotMatch((await v.get(wikiPageId(main))).body, /4100 here/);
+  const plan = join(root, 'proposal.json');
+  await writeFile(plan, JSON.stringify(result));
+  assert.ok((await cli('wiki', 'preview', '--file', plan)).pages.length);
+  await cli('wiki', 'apply', '--file', plan);
+  assert.match((await v.get(wikiPageId(main))).body, /4100 here/);
+  assert.equal(await readFile(path, 'utf8'), change);
+});
+
+test('directory adapter rejects symbolic links and protects unrelated files and occupied destinations', async (t) => {
+  const { root, v } = await linked(t);
+  const directory = join(root, 'existing');
+  await mkdir(directory);
+  const prior = join(directory, 'index.md');
+  await writeFile(prior, 'existing note');
+  const request = { action: 'export' as const, keys, directory };
+  await assert.rejects(v.wikiBundleDirectory(request), invalid);
+  await symlink(prior, join(directory, first));
+  await assert.rejects(v.wikiBundleDirectory({ action: 'return', directory }), invalid);
+  assert.equal(await readFile(prior, 'utf8'), 'existing note');
+  const spare = join(root, 'another');
+  const p = await v.wikiBundleDirectory({ ...request, directory: spare });
+  assert.equal(p.status, 'preview');
+  if (p.status !== 'preview') throw Error();
+  const results = await Promise.allSettled(
+    [1, 2].map(() => v.wikiBundleDirectory({ ...request, directory: spare, approval: p.approval }))
+  );
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal((await readdir(spare)).length, 3);
+});
+
+test('Web round-trip takes Markdown strings only and never grants an arbitrary path or automatic approval', async (t) => {
+  const { project, v, changes, root, head, vaultHead } = await linked(t);
+  const server = await startWebServer(v.root, { project, masterKey });
+  t.after(() => server.stop());
+  const request = async (data: object, status = 200) => {
+    const res = await fetch(server.url + '/api/bundle', {
+      method: 'POST',
+      headers: { Origin: server.url, Authorization: 'Bearer ' + server.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const value = (await res.json()) as any;
+    assert.equal(res.status, status, JSON.stringify(value));
+    return value.result;
+  };
+  await request({ action: 'export', keys, directory: root }, 400);
+  const preview = await request({ action: 'export', keys });
+  assert.equal(preview.status, 'preview');
+  const sent = await request({ action: 'export', keys, approval: preview.approval });
+  assert.equal(sent.status, 'exported');
+  assert.equal(Object.keys(sent.files).length, 3);
+  const returned = await request({ action: 'return', files: changes });
+  assert.equal(returned.edits.length, 2);
+  assert.equal(await vaultHead(), head);
+  const saved = await request({ action: 'return', files: changes, approval: returned.approval });
+  assert.equal(saved.plan.kind, 'exchange');
+  assert.equal(saved.status, 'proposed');
+  assert.doesNotMatch((await v.get(wikiPageId(main))).body, /for development/);
+});
+
+test('expiry after preparing the reviewed Wiki pages rolls the whole change back and keeps the captured edits', async (t) => {
+  const { v, changes, expiresAt, vaultHead } = await linked(t);
+  const request = { action: 'return', files: changes };
+  const draft = await v.wikiBundle(request);
+  if (draft.status !== 'preview') throw Error();
+  const result = await v.wikiBundle({ ...request, approval: draft.approval });
+  if (result.status !== 'proposed') throw Error();
+  const before = await vaultHead(),
+    now = Date.now;
+  const internal = v as unknown as { rebuildGenerated(...args: unknown[]): Promise<void> };
+  const original = internal.rebuildGenerated.bind(v);
+  t.mock.method(internal, 'rebuildGenerated', async (...args: unknown[]) => {
+    await original(...args);
+    Date.now = () => Date.parse(expiresAt) + 1;
+  });
+  try {
+    await assert.rejects(v.wikiApply(result.plan), /expired before approval/);
+  } finally {
+    Date.now = now;
+  }
+  assert.equal(await vaultHead(), before);
+  assert.equal((await v.get(wikiPageId(main))).meta.revision, 1);
+  assert.equal((await v.get(wikiPageId(guide))).meta.revision, 1);
+  assert.match((await v.get(result.evidenceId)).body, /测试环境/);
+});

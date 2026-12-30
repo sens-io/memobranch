@@ -29,7 +29,7 @@ try {
     'dist/demo.js', 'dist/turn-hook.js', 'dist/adaptive-recall.js', 'dist/memory-branch.js',
     'dist/recall-debug.js', 'dist/wiki-graph.js', 'dist/source-sync.js', 'dist/note-exchange.js',
     'docs/demo.md', 'docs/images/web-overview.jpg',
-    'dist/experience-review.js',
+    'dist/experience-review.js', 'dist/wiki-bundle.js', 'dist/wiki-bundle-directory.js', 'dist/web-bundle-ui.js', 'docs/wiki-bundle.md',
     'dist/git-project.js', 'dist/project-check.js', 'dist/project-impact.js', 'dist/handoff.js', 'dist/context-layers.js',
     'docs/project-memory.md', 'docs/project-checks.md', 'docs/project-inbox.md', 'docs/handoff.md', 'docs/context-layers.md',
     'dist/deepseek-harness.js', 'dist/deepseek-harness.d.ts', 'cordis.patch.yml',
@@ -123,7 +123,20 @@ try {
       const { rows } = (await response.json()).result;
       assert.equal(rows.find(row => row.operation === 'capture').success, 1);
       assert.equal(rows.find(row => row.operation === 'approve').success, 1);
-      console.log('Installed package: offline demo and authenticated usage dashboard passed.');
+      const request = async (op, input) => {
+        const r = await fetch(demo.url + '/api/' + op, { method: 'POST',
+          headers: { Origin: demo.url, Authorization: 'Bearer ' + demo.token, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+        assert.equal(r.status, 200);
+        return (await r.json()).result;
+      };
+      const key = (await request('catalog',{})).find(p => !p.legacy).key;
+      const input = {action:'export',keys:[key]};
+      const preview = await request('bundle',input);
+      assert.equal(preview.status,'preview');
+      const exported = await request('bundle',{...input,approval:preview.approval});
+      assert.deepEqual(exported.files,preview.previewFiles);
+      assert.equal(Object.keys(exported.files).length,2);
+      console.log('Installed package: offline demo, selected Markdown export and authenticated usage dashboard passed.');
     } finally { await demo.stop(); }
     const metadata = JSON.parse(await readFile('node_modules/memobranch/package.json', 'utf8'));
     assert.equal(plugin.VERSION, metadata.version);
@@ -207,6 +220,7 @@ try {
       const plan: ExperiencePlan = await vault.experiencePrepare({ ...options, traceIds: [recorded.evidenceId] });
       const result = await vault.experienceValidate(plan, suite, runner, { ...selection, timeoutMs: 30000, signal: new AbortController().signal });
       const report: ExperienceValidation = result.report;
+      await vault.experienceInspect(result.evidenceId,selection);
       const exported = await vault.experienceExport(result.evidenceId, { ...selection, confirm: true });
       return { report, skill: exported.files['SKILL.md'] };
     }
@@ -260,6 +274,8 @@ try {
       if (plan) await vault.wikiApply(plan);
       const recalled: RecallResult = await vault.recall('What does the source support?');
       const catalog: WikiCatalogEntry[] = await vault.wikiCatalog();
+      const bundle = await vault.wikiBundle({action:'export',keys:['source:'+evidenceId]});
+      if (bundle.status==='preview') await vault.wikiBundle({action:'export',keys:['source:'+evidenceId],approval:bundle.approval});
       const result: WikiQueryResult = await vault.wikiQuery('What does the source support?');
       const citations: WikiCitation[] = result.citations;
       const filed = await vault.wikiFile(result, { title: 'Source comparison', pageType: 'comparison' });

@@ -1,3 +1,4 @@
+import { bundleAction } from './wiki-bundle.js';
 import { contextDetailSchema, expansionSchema } from './context-layers.js';
 import { impactAction } from './project-impact.js';
 import { projectCheckInput } from './project-check.js';
@@ -47,6 +48,7 @@ function route<T>(permission: Permission, schema: z.ZodType<T>, action: (vault: 
 }
 
 const routes: Record<string, Route> = {
+  bundle: route('read',bundleAction,(vault,request)=>vault.wikiBundle(request)),
   handoff: route('read', handoffAction, (vault, request) => vault.handoff(request)),
   inbox: route('read', impactAction, (vault,input) => vault.projectImpact(input)),
   'project-check': route('read', projectCheckInput, (vault, input) => vault.projectCheck(input)),
@@ -285,7 +287,7 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
     try {
       const chunks: Buffer[] = [];
       let size = 0;
-      const maximum = ['apply', 'file', 'preview', 'project-check', 'experience-validate', 'shared-import-apply', 'integration-prepare'].includes(name) ? reviewRequestBytes : smallRequestBytes;
+      const maximum = ['apply', 'file', 'preview', 'bundle', 'project-check', 'experience-validate', 'shared-import-apply', 'integration-prepare'].includes(name) ? reviewRequestBytes : smallRequestBytes;
       for await (const chunk of req) {
         size += Buffer.byteLength(chunk);
         if (size > maximum) {
@@ -304,13 +306,13 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
       });
       // A successful preview must be resubmittable through the same adapter.
       // Fail closed before showing a plan that can never pass its approval route.
-      if (['ingest', 'file', 'inbox', 'lint', 'correct', 'merge-prepare', 'shared-import-prepare', 'integration-prepare'].includes(name)) {
+      if (['ingest', 'file', 'bundle', 'inbox', 'lint', 'correct', 'merge-prepare', 'shared-import-prepare', 'integration-prepare'].includes(name)) {
         const preview = result as { plan?: unknown; plans?: unknown[] };
         for (const plan of preview.plan ? [preview.plan] : preview.plans ?? []) {
           assertReviewBytes({ plan, confirm: true });
         }
       }
-      if (name === 'preview') assertReviewBytes(result);
+      if (name === 'preview' || name === 'bundle') assertReviewBytes(result);
       if (name === 'jobs-review') assertReviewBytes(result);
       if (['wiki-snapshot', 'merge-prepare', 'wiki-as-known-at', 'shared-snapshot', 'shared-import-prepare', 'integration-prepare'].includes(name)) assertReviewBytes({ result });
       if (name === 'query') assertReviewBytes({ result, title: '界'.repeat(300), pageType: 'comparison' });

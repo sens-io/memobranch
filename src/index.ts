@@ -14,6 +14,8 @@ export type * from './wiki-types.js';
 export { MemoryVault } from './vault.js';
 export { packContext, utf8ByteCounter } from './context-budget.js';
 export type { ContextBlock, ContextBudgetOptions, ContextBudgetReport, TokenCounter } from './context-budget.js';
+export type { BundleDirectoryAction } from './wiki-bundle-directory.js';
+export type { BundleAction, BundleResult } from './wiki-bundle.js';
 export { migrateAgentFile, obsidianNote } from './note-exchange.js';
 export { syncSources, watchSources } from './source-sync.js';
 export { previewDirectoryImport, applyDirectoryImport, readDirectoryImportPlan } from './directory-import.js';

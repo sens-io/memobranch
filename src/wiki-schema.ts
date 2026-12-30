@@ -47,7 +47,7 @@ export const wikiReceiptMetaSchema = z.object({ ...common, id: receiptId, type: 
 export const wikiPlanSchema = z.object({
   ordinaryOnly: z.literal(true).optional(),
   project: z.object({ projectId: digest, commit: gitCommit }).strict().optional(),
-  version: z.literal(1), vaultId: clean(200), kind: z.enum(['compile', 'file', 'repair', 'merge', 'integrate']), sourceIds: uniqueArray(evidenceId),
+  version: z.literal(1), vaultId: clean(200), kind: z.enum(['compile', 'file', 'repair', 'merge', 'integrate', 'exchange']), sourceIds: uniqueArray(evidenceId),
   snapshot, configHash: digest, contextKeys: uniqueArray(key), ruleIds: uniqueArray(effectiveRuleId), pages: z.array(wikiPageDraftSchema).min(1).max(40), receiptId: receiptId.optional(), proof: digest,
   expectedRevisions: record(key, z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), 40),
   relevantPageVersions: record(key, revision, 100), ruleVersions: record(effectiveRuleId, revision, 100), sourceHashes: record(evidenceId, digest, 100),

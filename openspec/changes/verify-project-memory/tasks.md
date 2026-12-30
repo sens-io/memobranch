@@ -14,5 +14,5 @@
 - [x] Provide on-demand context levels and explanations for omitted or unavailable records, with checked expansion.
 
 ## 6. Reuse experience and exchange knowledge
-- [ ] Link reviews and test evidence to learned procedures, detect drift and exchange reviewed interlinked notes.
+- [x] Link reviews and test evidence to learned procedures, detect drift and exchange reviewed interlinked notes.
 - [ ] Record runtime, package, integration and independent review results.

@@ -1,3 +1,5 @@
+import { exchangeDirectory, type BundleDirectoryAction } from './wiki-bundle-directory.js';
+import { wikiBundle } from './wiki-bundle.js';
 import { activeNow, contextBlock, contextSummary, currentDetail, expansionSchema, recordOf, referenceFor, referenceId, unavailable as missingReference } from './context-layers.js';
 import { projectImpact } from './project-impact.js';
 import { checkMemory } from './project-check.js';
@@ -150,6 +152,15 @@ export class MemoryVault {
       mutate: (permission, operation, action, validateBeforeCommit, noCommitIf, revalidateBeforeCommit) => this.withMutation(permission, this.principal, operation, `wiki: ${operation}`, action,
         undefined, { ...(revalidateBeforeCommit ? { revalidateBeforeCommit } : {}), ...(validateBeforeCommit ? { validateBeforeCommit } : {}), ...(noCommitIf ? { noCommitIf } : {}) }),
     });
+  }
+
+  async wikiBundleDirectory(input: BundleDirectoryAction) {
+    return exchangeDirectory(this, input, (args, destination, publish) =>
+      wikiBundle(this, this.wikiEngine(), args, (options,guard)=>this.captureGuarded(options,guard), destination, publish));
+  }
+
+  async wikiBundle(input: unknown) {
+    return wikiBundle(this, this.wikiEngine(), input, (options,guard)=>this.captureGuarded(options,guard));
   }
 
   async wikiCatalog() { return this.wikiEngine().catalog(); }

@@ -94,6 +94,15 @@ async function main(): Promise<void> {
       } else throw new Error('Memory action must be at or validity');
       return;
     }
+    case 'bundle': {
+      const [action,...keys] = parsed.positionals;
+      const directory = requiredFlag(parsed,'directory');
+      const approval = parsed.flags.has('approval') ? requiredFlag(parsed,'approval') : undefined;
+      if (action==='export' && keys.length) print(await vault.wikiBundleDirectory({action,keys,directory,approval}));
+      else if (action==='return' && !keys.length) print(await vault.wikiBundleDirectory({action,directory,approval}));
+      else throw new Error('Choose bundle export <Wiki key...> or bundle return with --directory');
+      return;
+    }
     case 'obsidian':
     case 'migrate-agent': {
       const file = requiredFlag(parsed, 'file');
@@ -969,6 +978,8 @@ Usage:
   amem expand <reference> [--max-chars N] [--max-tokens N]
   amem recall <query> [--detail full|auto|overview|index] [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
   amem context <query> [--detail full|auto|overview|index] [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history
+  amem bundle export <Wiki key...> --directory NEW_FOLDER [--approval DIGEST]
+  amem bundle return --directory EDITED_FOLDER [--approval DIGEST]
   amem obsidian export|return <page-key> --file NOTE.md [--approval DIGEST]
   amem migrate-agent --file FILE [--scope user] [--sensitivity internal] [--approval DIGEST]
   amem import sync|watch <directory> [--git] [--confirm] [--interval-ms 30000]

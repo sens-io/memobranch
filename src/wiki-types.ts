@@ -101,7 +101,7 @@ export interface WikiPlan {
   project?: { projectId: string; commit: string } | undefined;
   version: 1;
   vaultId: string;
-  kind: 'compile' | 'file' | 'repair' | 'merge' | 'integrate';
+  kind: 'compile' | 'file' | 'repair' | 'merge' | 'integrate' | 'exchange';
   sourceIds: string[];
   snapshot: Record<string, string>;
   configHash: string;

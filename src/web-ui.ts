@@ -1,3 +1,4 @@
+import { bundleScript, bundleStyle } from './web-bundle-ui.js';
 import { inboxScript } from './web-inbox-ui.js';
 import { qualityScript } from './web-quality-ui.js';
 import { tasksScript } from './web-handoff-ui.js';
@@ -18,6 +19,7 @@ export const webHtml = `<!doctype html>
 export const webCss = String.raw`
 ${graphCss}
 ${projectStyle}
+${bundleStyle}
 .usage{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;margin-block:15px}
 .usage th,.usage td{text-align:right;padding:8px 4px;border-bottom:1px solid var(--line)}
 .usage th:first-child{text-align:left}
@@ -313,6 +315,7 @@ dialog .meta { font-size: 11px; color: #a9bddf; }
 export const webScript = String.raw`
 'use strict';
 ${experienceWebScript}
+${bundleScript}
 ${availabilityWebScript}
 ${graphScript}
 ${projectScript}
@@ -686,7 +689,7 @@ async function jobs(){
  }else board.append(card('只读任务视图','可查看当前身份的任务和计划；执行、取消、重试和删除需要 write 权限，批准需要 review 权限。'));
  out.append(el('p','job-queue-note','排队不会自动执行。点击“执行一次”，或另行启动终端 worker；离开此页只停止刷新，不停止已接收的执行。'),stats,board);await refresh();return out;
 }
-async function wiki(){const catalog=await api('catalog'),out=el('div'),list=card('知识目录','页面保留来源、版本、关联与不确定性；点击打开原文。');if(!catalog.length)list.append(empty('知识目录为空。添加资料后，从下方生成摄取计划。'));catalog.forEach(row=>list.append(recordButton({...row,snippet:row.summary})));out.append(wikiGraphPanel(catalog.filter(p=>!['secret','sensitive'].includes(p.sensitivity))),list);const grid=el('div','grid'),query=card('Query · 只读问答','使用实际读取的页面作答；不会自动保存答案。');query.append(form([['question','你的问题','textarea']],'查询 Wiki',async(values,output)=>{const result=await api('query',values);output.append(el('pre','',result.answer));const citations=el('div','actions');result.citations.forEach(c=>citations.append(button(c.key+' · v'+c.revision,()=>openDocument(c.id))));output.append(citations);if(result.uncertainty.length)output.append(el('p','','不确定性：'+result.uncertainty.join('；')));if(can('write')){const filing=el('details');filing.append(el('summary','','将此答案纳入知识（先生成计划）'),form([['title','保存标题'],['pageType','页面类型','text','query',['query','comparison']]],'生成保存计划',async(values,target)=>showPlan(target,await api('file',{...values,result}))));output.append(filing);}}));grid.append(query);if(can('write')){const ingest=card('Ingest · 摄取资料','输入证据 ID，编译为有来源的页面。需要配置 LLM 服务。');ingest.append(form([['evidenceIds','证据 ID（逗号分隔）','textarea']],'生成摄取计划',async(values,output)=>showPlan(output,await api('ingest',{evidenceIds:split(values.evidenceIds)}))));grid.append(ingest);}out.append(grid);if(can('maintain')){const lint=card('Lint · 检查与维护','结构检查不依赖模型。语义检查的建议不会自动生效。');lint.append(form([['semantic','同时执行语义检查（需模型）','checkbox',false]],'运行检查',async(values,output)=>{const result=await api('lint',values);output.append(pretty({...result,plans:undefined}));result.plans.forEach(plan=>showPlan(output,{plan}));}));out.append(lint);}return out;}
+async function wiki(){const catalog=await api('catalog'),out=el('div'),list=card('知识目录','页面保留来源、版本、关联与不确定性；点击打开原文。');if(!catalog.length)list.append(empty('知识目录为空。添加资料后，从下方生成摄取计划。'));catalog.forEach(row=>list.append(recordButton({...row,snippet:row.summary})));out.append(wikiGraphPanel(catalog.filter(p=>!['secret','sensitive'].includes(p.sensitivity))),list,bundlePanel(catalog));const grid=el('div','grid'),query=card('Query · 只读问答','使用实际读取的页面作答；不会自动保存答案。');query.append(form([['question','你的问题','textarea']],'查询 Wiki',async(values,output)=>{const result=await api('query',values);output.append(el('pre','',result.answer));const citations=el('div','actions');result.citations.forEach(c=>citations.append(button(c.key+' · v'+c.revision,()=>openDocument(c.id))));output.append(citations);if(result.uncertainty.length)output.append(el('p','','不确定性：'+result.uncertainty.join('；')));if(can('write')){const filing=el('details');filing.append(el('summary','','将此答案纳入知识（先生成计划）'),form([['title','保存标题'],['pageType','页面类型','text','query',['query','comparison']]],'生成保存计划',async(values,target)=>showPlan(target,await api('file',{...values,result}))));output.append(filing);}}));grid.append(query);if(can('write')){const ingest=card('Ingest · 摄取资料','输入证据 ID，编译为有来源的页面。需要配置 LLM 服务。');ingest.append(form([['evidenceIds','证据 ID（逗号分隔）','textarea']],'生成摄取计划',async(values,output)=>showPlan(output,await api('ingest',{evidenceIds:split(values.evidenceIds)}))));grid.append(ingest);}out.append(grid);if(can('maintain')){const lint=card('Lint · 检查与维护','结构检查不依赖模型。语义检查的建议不会自动生效。');lint.append(form([['semantic','同时执行语义检查（需模型）','checkbox',false]],'运行检查',async(values,output)=>{const result=await api('lint',values);output.append(pretty({...result,plans:undefined}));result.plans.forEach(plan=>showPlan(output,{plan}));}));out.append(lint);}return out;}
 async function settings(){const [current,rules]=await Promise.all([api('settings'),api('rules')]),out=el('div'),general=card('运行策略','保存会写入 Git。若配置已被其他窗口修改，本次保存会被拒绝。维护调度参数供 maintenance / serve 使用；web 本身不会启动后台维护。');const values=current.values;
  const fields=[['name','Vault 名称','text',values.name],['residentBudget','常驻记忆条数（1–500）','number',values.residentBudget],['minimumConfidence','最低置信度（0–1）','number',values.minimumConfidence],['minimumProcedureEvidence','流程所需证据数（1–100）','number',values.minimumProcedureEvidence]];
  const labels={'index.maxDocuments':'索引最大文档数','index.lexicalWeight':'词法权重（0–1）','index.semanticWeight':'语义权重（0–1）','index.embeddingModel':'嵌入模型（留空使用默认）','maintenance.intervalMs':'维护间隔（毫秒）','maintenance.debounceMs':'维护防抖（毫秒）','maintenance.autoSync':'维护时自动同步（需 sync 权限）','limits.maxContentCharacters':'最大内容字符数','limits.maxQueryCharacters':'最大查询字符数','limits.maxResults':'最大结果数','limits.maxContextCharacters':'最大上下文字符数'};

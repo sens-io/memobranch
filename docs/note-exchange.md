@@ -15,3 +15,5 @@ Confirming return captures the edited text as correction evidence under the orig
 The migrate-agent action takes --file, optional --scope and --sensitivity and, after review, --approval. The library equivalent is migrateAgentFile(vault, { file, scope, sensitivity, approval }). Defaults are user and internal. Review sensitive conversations locally and select a suitable encrypted classification before saving.
 
 Supported files include AGENTS.md, MEMORY.md, other Markdown, JSON arrays of role/content objects, a JSON object containing just messages, and JSONL with one such message per line. Supported roles are user, assistant, system, developer and tool. Only text content is accepted. Up to 10,000 messages and 1 MB per file, subject to vault limits. Each file becomes a single evidence record with a local file URI. Capture trims outer whitespace and preserves message order. No model, candidate creation or promotion runs. Retry the same selection to reuse identical evidence.
+
+For a reviewed set of linked Wiki pages, see [Exchange selected Wiki pages](wiki-bundle.md).
