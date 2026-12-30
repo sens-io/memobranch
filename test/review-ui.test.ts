@@ -1098,3 +1098,17 @@ test('Web jobs UI: maintenance retry reveals the reused job from a cancelled-onl
   assert.match(notice, /等待执行/);
   assert.equal(ui.requests.filter(r => r.operation === 'jobs-run').length, 0);
 });
+
+test('inbox lists missing related files before offering an incomplete compile', async () => {
+  const ui = harness(({ operation }) => operation === 'project-status' ? success({ configured: true }) : success({
+    commit: '1'.repeat(40), preferences: true, watches: [], unavailable: [],
+    groups: [{ id: 'summary', version: 'rev', path: 'guide.md', status: 'open', kind: 'changed',
+      latest: 'ev-one', additional: [], awaiting: ['extra.md'],
+      pages: [], sources: ['ev-old'], questions: [] }],
+  }));
+  const root = await ui.run('inbox()') as Element;
+  assert.match(root.textContent, /请先导入以下文件的最新版本：extra\.md/);
+  assert.doesNotMatch(root.textContent, /加入编译队列|生成 Wiki 草稿/);
+  button(root, '比较新旧资料');
+  assert.equal(ui.requests.length, 2);
+});

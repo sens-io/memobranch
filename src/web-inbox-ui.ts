@@ -58,9 +58,10 @@ async function inbox(){
    row.append(el('p','muted','草稿会同时核对以下文件的完整版本：'+g.additional.map(e=>e.path).join('、')));
    for(const item of g.additional)links.append(button(item.path+' · '+item.evidenceId,()=>openDocument(item.evidenceId)));
   }
+  if(g.awaiting?.length)row.append(el('p','muted','请先导入以下文件的最新版本：'+g.awaiting.join('、')));
   if(g.status==='open'){
-   if(writable&&g.latest)controls.append(run('生成 Wiki 草稿',g,'prepare',target));
-   if(preferences&&g.latest)controls.append(run('加入编译队列',g,'enqueue',target));
+   if(writable&&g.latest&&!g.awaiting?.length)controls.append(run('生成 Wiki 草稿',g,'prepare',target));
+   if(preferences&&g.latest&&!g.awaiting?.length)controls.append(run('加入编译队列',g,'enqueue',target));
    if(preferences)controls.append(run('延期一天',g,'defer',target,{hours:24}),run('驳回本次提醒',g,'dismiss',target));
   }else if(preferences)controls.append(run('恢复处理',g,'retry',target));
   row.append(related,controls,target);

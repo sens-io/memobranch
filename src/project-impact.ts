@@ -1,3 +1,4 @@
+import { maintenanceSupport } from './maintenance-support.js';
 import type { WikiQueryResult } from './wiki-types.js';
 import { externalSeries, newestSourceFirst } from './source-timeline.js';
 import { lstat, readdir } from 'node:fs/promises';
@@ -142,7 +143,8 @@ export async function projectImpact(
       const { pages, evidence } = await load();
       const byPath = new Map(evidence.map((e) => [e.path, e]));
       const byId = new Map(pages.map((p) => [p.meta.id, p]));
-      const { report, blocked } = await projectChecks({ ...vault.project, mode: 'enforce' }, pages, byPath, project);
+      const checked = await projectChecks({ ...vault.project, mode: 'enforce' }, pages, byPath, project);
+      const { report, blocked } = checked;
       const decisions = new Map(report.checks.map((c) => [c.id, c]));
       const { scopes, maxSensitivity, id: actor } = vault.principal;
       const binding = hash([
@@ -323,6 +325,7 @@ export async function projectImpact(
           (previous || m.projectReview?.sources.some((s) => s.id === e.meta.id))
         );
       };
+      const unusable = maintenanceSupport(pages, byEvidenceId, checked, []).blocked;
       const targetOf = (w: Watch) => {
         const prior = w.pending?.find((p) => stored.has(p.pageId + '.md'));
         if (prior) {
@@ -344,32 +347,61 @@ export async function projectImpact(
         return { w, page, q, cited };
       };
       const targets = prefs.watches.flatMap((w) => targetOf(w) ?? []);
-      // Keep a paragraph approval valid for its original claim. A changed
-      // subscription needs a complete replacement for a new answer. Add
-      // only its own partial references, never other unrelated approvals.
-      for (const { w, page, cited } of targets) {
-        if (w.paused || page.meta.projectReview?.historical) continue;
-        if (
-          !byPage.has(page.meta.id) &&
-          !blocked.has(page.meta.id) &&
-          !cited.some((c) => c.current !== c.revision || blocked.has(c.id) || byPage.has(c.id))
-        )
-          continue;
-        for (const id of [page.meta.id, ...cited.map((c) => c.id)]) {
-          const participant = byId.get(id);
-          if (!participant) continue;
-          for (const source of decisions.get(id)?.sources ?? []) {
-            if (source.match !== 'paragraph') continue;
-            const prior = byEvidenceId.get(source.id);
-            if (!prior) continue;
-            const group = available.get(family(prior));
-            if (!group) continue;
-            changes.set(group.id, group);
-            group.old.set(prior.meta.id, prior);
-            group.pages.set(id, ref(participant));
-            const involved = byPage.get(id) ?? new Set<string>();
-            involved.add(group.id);
-            byPage.set(id, involved);
+      // Collect affected subscriptions before adding their paragraph reviews.
+      // Otherwise the order in which the owner subscribed can change the result.
+      const affected = targets.filter(
+        ({ w, page, cited }) =>
+          !w.paused &&
+          !page.meta.projectReview?.historical &&
+          (byPage.has(page.meta.id) ||
+            blocked.has(page.meta.id) ||
+            cited.some((c) => c.current !== c.revision || blocked.has(c.id) || byPage.has(c.id)))
+      );
+      const includePartial = (id: string) => {
+        const participant = byId.get(id);
+        if (!participant) return;
+        const involved = new Set<string>();
+        for (const source of decisions.get(id)?.sources ?? []) {
+          if (source.match !== 'paragraph') continue;
+          const prior = byEvidenceId.get(source.id);
+          if (!prior) continue;
+          const group = available.get(family(prior));
+          if (!group) continue;
+          changes.set(group.id, group);
+          group.old.set(prior.meta.id, prior);
+          group.pages.set(id, ref(participant));
+          involved.add(group.id);
+        }
+        if (involved.size) byPage.set(id, new Set([...(byPage.get(id) ?? []), ...involved]));
+        return involved;
+      };
+      for (const { page, cited } of affected) {
+        includePartial(page.meta.id);
+        for (const item of cited) includePartial(item.id);
+      }
+
+      // A summary for the current input may itself still rely on an earlier
+      // paragraph of another document. Include those inputs only for the
+      // source being recompiled, not incidental references in the catalog.
+      const required = new Map<string, Set<string>>();
+      for (const group of changes.values()) {
+        const current = group.latest;
+        if (!current) continue;
+        const summaries = (references.get(current.path) ?? []).filter(
+          (p) =>
+            p.meta.type === 'wiki-page' &&
+            p.meta.pageType === 'source' &&
+            sourcePageEvidence(p.meta.key) === current.meta.id &&
+            directSupport(p, current) &&
+            !blocked.has(p.meta.id)
+        );
+        if (summaries.some((p) => !unusable.has(p.meta.id))) continue;
+        for (const p of summaries) {
+          const related = includePartial(p.meta.id);
+          if (related?.size) {
+            const set = required.get(group.id) ?? new Set<string>();
+            for (const other of related) if (other !== group.id) set.add(other);
+            required.set(group.id, set);
           }
         }
       }
@@ -391,7 +423,7 @@ export async function projectImpact(
                 .filter(
                   (p) =>
                     directSupport(p, current) &&
-                    !blocked.has(p.meta.id) &&
+                    !unusable.has(p.meta.id) &&
                     !byPage.has(p.meta.id) &&
                     p.meta.id !== page.meta.id
                 )
@@ -455,7 +487,7 @@ export async function projectImpact(
       for (const related of byPage.values()) {
         const ids = [...related].filter((id) => {
           const change = changes.get(id)!;
-          return change.latest && [...change.old.keys()].some((key) => partial.has(key));
+          return [...change.old.keys()].some((key) => partial.has(key));
         });
         if (ids.length < 2) continue;
         for (const id of ids) {
@@ -469,10 +501,17 @@ export async function projectImpact(
           const pages = [...group.pages.values()].sort((a, b) => a.id.localeCompare(b.id));
           const sources = [...group.old.keys()].sort(),
             questions = [...group.questions].sort();
-          const additional = [...(together.get(group.id) ?? [])].sort().map((id) => {
-            const related = changes.get(id)!;
-            return { path: related.path, evidenceId: related.latest!.meta.id };
-          });
+          const inputs = new Set([group.id]);
+          for (const id of inputs) {
+            for (const other of required.get(id) ?? []) inputs.add(other);
+            for (const other of together.get(id) ?? []) inputs.add(other);
+          }
+          inputs.delete(group.id);
+          const related = [...inputs].sort().map((id) => changes.get(id)!);
+          const additional = related.flatMap((g) =>
+            g.latest ? [{ path: g.path, evidenceId: g.latest.meta.id }] : []
+          );
+          const awaiting = related.filter((g) => !g.latest).map((g) => g.path);
           const version = hash([
             group.id,
             sources,
@@ -481,6 +520,7 @@ export async function projectImpact(
             pages,
             questions,
             ...additional,
+            ...related.filter((g) => !g.latest).map((g) => [g.id, g.identity]),
           ]);
           const choice = prefs.decisions.find((d) => d.id === group.id && d.version === version);
           const status = !choice
@@ -500,6 +540,7 @@ export async function projectImpact(
             sources,
             latest: group.latest?.meta.id ?? null,
             additional,
+            awaiting,
             pages,
             questions,
           };
@@ -585,12 +626,12 @@ export async function projectImpact(
         .filter((id): id is string => !!id)
         .sort();
       if (a.action === 'enqueue') {
-        if (!group.latest || item.status !== 'open') stale();
+        if (!group.latest || item.awaiting.length || item.status !== 'open') stale();
         const active = await jobs.enqueue({ evidenceIds }, { projectId: project.projectId, commit: project.commit });
         return finish({ action: 'enqueue' as const, job: active });
       }
       if (a.action === 'prepare') {
-        if (!group.latest || item.status !== 'open') stale();
+        if (!group.latest || item.awaiting.length || item.status !== 'open') stale();
         if (!compilation)
           return finish({
             produce: async () => {

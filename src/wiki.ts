@@ -1,4 +1,4 @@
-import { olderExternalReferences } from './source-timeline.js';
+import { maintenanceSupport } from './maintenance-support.js';
 import { checkReferences, openProject, projectChecks, projectError, projectNotice, readingSources, sourceBody, type GitProject, type ProjectHistory, type ProjectSnapshot } from './git-project.js';
 import { posix } from 'node:path';
 import { z } from 'zod';
@@ -924,44 +924,15 @@ export class WikiEngine {
       page.meta.summary = readingSources(page, history).body.replace(/\s+/g, ' ').slice(0, 500);
     }
     const changed = new Set(report.checks.filter(c => c.status === 'changed' || c.status === 'missing').map(c => c.id));
-    if (state.ordinaryOnly) {
-      const old = olderExternalReferences(state.evidence.values());
-      if (state.sourceIds.some(id => old.has(state.evidence.get(id)?.path ?? ''))) fail('Maintenance source changed');
-      for (const page of state.eligible.values()) if (page.meta.evidence.some(path => old.has(path))) {
-        changed.add(page.meta.id);
-        blocked.add(page.meta.id);
-      }
-      // A previous analysis can also rely on an obsolete page indirectly.
-      const inputs = state.sourceIds.map(id => state.evidence.get(id));
-      const partial = state.maintenance ? report.checks.filter(c => c.status === 'current' && c.sources.some(s => s.match === 'paragraph')) : [];
-      let more = true;
-      while (more) {
-        more = false;
-        // A paragraph may support an earlier statement. New maintenance
-        // claims also need a supplied full text or a visible current version.
-        // Recompute after exclusions so an obsolete page cannot provide it.
-        if (partial.length) {
-          const covered = new Set<string>();
-          for (const [id, paths] of history) if (!blocked.has(id)) {
-            for (const [path, next] of paths) if (next) covered.add(path);
-          }
-          for (const check of partial) if (!blocked.has(check.id) && check.sources.some(source => {
-            if (source.match !== 'paragraph') return false;
-            const prior = state.evidence.get(source.id);
-            return prior && !covered.has(prior.path) && !inputs.some(next => next && next.meta.sourceUri === prior.meta.sourceUri &&
-              next.meta.scope === prior.meta.scope && next.meta.sensitivity === prior.meta.sensitivity);
-          })) { blocked.add(check.id); more = true; }
-        }
-        for (const page of state.eligible.values()) {
-          if (blocked.has(page.meta.id)) continue;
-          if ([...page.meta.links,...Object.keys(page.meta.dependencies)].some(k => blocked.has(state.eligible.get(k)?.meta.id ?? ''))) {
-            blocked.add(page.meta.id); more = true;
-          }
-        }
-      }
+    const support = state.ordinaryOnly ? maintenanceSupport([...state.eligible.values()], state.evidence,
+      { report, history, blocked }, state.maintenance ? state.sourceIds : undefined) : undefined;
+    if (support && state.sourceIds.some(id => support.old.has(state.evidence.get(id)?.path ?? ''))) fail('Maintenance source changed');
+    state.changed = new Set<string>();
+    for (const [key, page] of state.eligible) {
+      const id = page.meta.id;
+      if (changed.has(id) || support?.superseded.has(id)) state.changed.add(key);
+      if ((support?.blocked ?? blocked).has(id)) state.eligible.delete(key);
     }
-    state.changed = new Set([...state.eligible].filter(([, p]) => changed.has(p.meta.id)).map(([key]) => key));
-    for (const [key, page] of state.eligible) if (blocked.has(page.meta.id)) state.eligible.delete(key);
   }
 
   private async revalidate(state: State): Promise<void> {
