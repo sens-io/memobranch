@@ -439,10 +439,12 @@ export class MemoryVault {
     const previous = [];
     for (const old of await this.matchingMemories(meta, pages, evidence)) {
       const prior = refs(old.meta.evidence);
+      const ended = intervalEnded(old.meta);
+      if (ended && old.meta.projectReview) continue;
       if (old.meta.status !== 'active' || !prior.length || (prior.length !== 1 && !old.meta.projectReview) ||
           !path || prior.some(s => snapshot.path(s.meta.sourceUri!) !== path) ||
-          !['changed','historical'].includes((await checkReferences(old.meta, evidence, snapshot))?.status ?? '')) return;
-      previous.push({ old, id: prior[0]!.meta.id });
+          (!ended && !['changed','historical'].includes((await checkReferences(old.meta, evidence, snapshot))?.status ?? ''))) return;
+      previous.push({ old, id: prior[0]!.meta.id, ended });
     }
     return { id: sources[0]!.meta.id, previous };
   }
@@ -450,8 +452,7 @@ export class MemoryVault {
   private async hasCurrentAlternative(meta: MemoryMeta, pages: ProjectPage[], evidence: Map<string, MarkdownDocument<EvidenceMeta>>,
       project: ProjectSnapshot) {
     for (const { meta: other } of await this.matchingMemories(meta, pages, evidence)) {
-      if (other.id === meta.id || (other.expiresAt && Date.parse(other.expiresAt) <= Date.now()) ||
-          (other.validUntil && Date.parse(other.validUntil) <= Date.now())) continue;
+      if (other.id === meta.id || intervalEnded(other)) continue;
       const status = (await checkReferences(other, evidence, project))?.status;
       if (!status || status === 'current' || overlappingReferences(meta, other, evidence, project)) return true;
     }
@@ -587,12 +588,14 @@ export class MemoryVault {
       gitSources(candidate.meta.evidence);
       const choice = await this.versionChoice(candidate.meta, pages, evidence, project) ?? projectError();
       const review = { ...base, sources: [{ id: choice.id }] };
-      for (const { old, id } of choice.previous) {
+      for (const { old, id, ended } of choice.previous) {
         const m = old.meta;
         authorize(this.principal, 'review', m);
         gitSources(m.evidence);
         if (!m.projectReview) {
-          m.projectReview = { ...base, sources: [{ id }] };
+          // Extending a retired, previously unversioned record must not
+          // silently revive it alongside this newly approved version.
+          m.projectReview = { ...base, historical: ended, sources: [{ id }] };
           m.revision++; m.updatedAt = nowIso();
           await this.writeDocument(old);
         }
@@ -2802,6 +2805,13 @@ function mergeDerivation(memory: MarkdownDocument<MemoryMeta>, candidate: Markdo
   const expirations = [memory.meta.expiresAt, candidate.meta.expiresAt].filter((value): value is string => Boolean(value));
   if (expirations.length) memory.meta.expiresAt = expirations.sort((a, b) => Date.parse(a) - Date.parse(b))[0]!;
   memory.body = memoryBody(memory.meta, statement, memory.path);
+}
+
+// A future start still matters when checking if two versions can overlap.
+function intervalEnded(meta: MemoryMeta) {
+  const now = Date.now();
+  return !!((meta.expiresAt && Date.parse(meta.expiresAt) <= now) ||
+    (meta.validUntil && Date.parse(meta.validUntil) <= now));
 }
 
 function memoryBody(meta: MemoryMeta, statement: string, memoryPath: string): string {

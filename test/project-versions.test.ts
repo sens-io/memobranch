@@ -463,3 +463,79 @@ test('recompiling the original immutable source after a second-version edit keep
   assert.match(b.text, /only on checkout two/);
   assert.doesNotMatch(b.text, /4100/);
 });
+
+test('a third text cannot activate conflicting paragraph approvals by dropping a duplicate suffix', async (t) => {
+  const { vault: v, fact, capture, commit, initial, propose } = await projectFixture(t);
+  const from = String((await capture()).meta.id);
+  const { memoryId } = await v.approve((await propose(4100)).id);
+  await v.reviewProject({
+    action: 'review',
+    id: memoryId,
+    revision: 1,
+    commit: initial,
+    sources: [{ id: from, paragraph: 1 }],
+    confirm: true,
+  });
+  const prefix = fact(4100) + '\n\n' + fact(4200);
+  const second = await commit('guide.md', prefix + '\n\n' + fact(4100));
+  const to = String((await capture()).meta.id);
+  const b = await v.reviewProject({
+    action: 'approve',
+    candidate: (await propose(4200)).id,
+    commit: second,
+    confirm: true,
+  });
+  await assert.rejects(
+    v.reviewProject({
+      action: 'review',
+      id: b.id,
+      revision: b.revision,
+      commit: second,
+      sources: [{ id: to, paragraph: 2 }],
+      confirm: true,
+    }),
+    invalid
+  );
+  await commit('guide.md', prefix);
+  const result = await v.recall('Atlas');
+  assert.match(result.text, /4100/);
+  assert.doesNotMatch(result.text, /4200/);
+});
+
+test('a version whose interval ended cannot block the next candidate for that file', async (t) => {
+  const { v, both, propose } = await versions(t);
+  const b = await v.reviewProject({
+    action: 'approve',
+    candidate: (await propose(4200)).id,
+    commit: both.commit,
+    confirm: true,
+  });
+  await v.setMemoryValidity(b.id, {
+    validFrom: null,
+    validUntil: new Date(Date.now() - 1000).toISOString(),
+    expectedRevision: b.revision,
+  });
+  const candidate = (await propose(4300)).id;
+  const status = await v.projectStatus();
+  assert.ok(status.configured && status.candidates.includes(candidate));
+  await v.reviewProject({ action: 'approve', candidate, commit: both.commit, confirm: true });
+  await v.setMemoryValidity(b.id, { validFrom: null, validUntil: null, expectedRevision: b.revision + 1 });
+  const result = await v.recall('Atlas');
+  assert.match(result.text, /4300/);
+  assert.doesNotMatch(result.text, /4100|4200/);
+});
+
+test('an expired first fact needs another review before it can be extended over its replacement', async (t) => {
+  const { vault: v, propose, initial } = await projectFixture(t);
+  const { memoryId } = await v.approve((await propose(4100)).id);
+  await v.setMemoryValidity(memoryId, {
+    validFrom: null,
+    validUntil: new Date(Date.now() - 1000).toISOString(),
+    expectedRevision: 1,
+  });
+  await v.reviewProject({ action: 'approve', candidate: (await propose(4300)).id, commit: initial, confirm: true });
+  await v.setMemoryValidity(memoryId, { validFrom: null, validUntil: null, expectedRevision: 3 });
+  const result = await v.recall('Atlas');
+  assert.match(result.text, /4300/);
+  assert.doesNotMatch(result.text, /4100/);
+});

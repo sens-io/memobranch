@@ -165,7 +165,10 @@ export function overlappingReferences(a: Reference, b: Reference, evidence: Map<
   const same = (x: typeof left[number], y: typeof left[number]) => {
     if (!x.n) return x.text === y.text;
     const anchor = paragraph(x.text, x.n);
-    return !!anchor && anchor === paragraph(y.text, x.n);
+    // Only compare the constraints each review imposes. The later text
+    // of a paragraph-scoped version can change, e.g. a duplicate can go away.
+    const target = y.n ? paragraph(y.text, y.n) : y.text;
+    return !!anchor && !!target && anchor === paragraph(target, x.n);
   };
   return left.some(x => right.some(y => x.name === y.name && (same(x, y) || same(y, x))));
 }
