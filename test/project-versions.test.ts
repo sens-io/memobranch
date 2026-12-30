@@ -539,3 +539,24 @@ test('an expired first fact needs another review before it can be extended over 
   assert.match(result.text, /4300/);
   assert.doesNotMatch(result.text, /4100/);
 });
+
+test('retiring a merged fact from the same file preserves both citations and admits a new version', async (t) => {
+  const { v, propose, both, id, first, second } = await versions(t);
+  const merged = await v.approve((await propose(4100)).id);
+  assert.equal(merged.memoryId, id);
+  await v.setMemoryValidity(id, {
+    validFrom: null,
+    validUntil: new Date(Date.now() - 1000).toISOString(),
+    expectedRevision: 2,
+  });
+  const candidate = (await propose(4300)).id;
+  const status = await v.projectStatus();
+  assert.ok(status.configured && status.candidates.includes(candidate));
+  await v.reviewProject({ action: 'approve', candidate, commit: both.commit, confirm: true });
+  const old = await v.get(id);
+  assert.deepEqual(new Set(old.meta.evidence as string[]), new Set([first.path, second.path]));
+  await v.setMemoryValidity(id, { validFrom: null, validUntil: null, expectedRevision: 4 });
+  const result = await v.recall('Atlas');
+  assert.match(result.text, /4300/);
+  assert.doesNotMatch(result.text, /4100/);
+});

@@ -441,7 +441,7 @@ export class MemoryVault {
       const prior = refs(old.meta.evidence);
       const ended = intervalEnded(old.meta);
       if (ended && old.meta.projectReview) continue;
-      if (old.meta.status !== 'active' || !prior.length || (prior.length !== 1 && !old.meta.projectReview) ||
+      if (old.meta.status !== 'active' || !prior.length || (!ended && prior.length !== 1 && !old.meta.projectReview) ||
           !path || prior.some(s => snapshot.path(s.meta.sourceUri!) !== path) ||
           (!ended && !['changed','historical'].includes((await checkReferences(old.meta, evidence, snapshot))?.status ?? ''))) return;
       previous.push({ old, id: prior[0]!.meta.id, ended });
