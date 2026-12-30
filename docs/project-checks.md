@@ -17,7 +17,7 @@ Replace the sample evidence ID with an actual authorized source. The expected ac
 
 - `answer` requires one or more text matches. The same packed record must include every required citation for a claim. Matching ignores case and repeated whitespace and applies Unicode NFKC normalization. Generated evidence lists cannot satisfy required text.
 - `empty` requires zero returned records and no budget truncation. `withheld` additionally requires a current project warning. Missing matches have a different outcome from correct withholding.
-- Forbidden text is checked first. Counts are mutually exclusive per case. A lack of room for the expected record is distinct from an intentional refusal.
+- Forbidden text is checked first in authored text, questions, conditions and uncertainties. Auto-generated citation lists, file timestamps and page identifiers are excluded so an incidental number in a filename cannot count as an obsolete fact. Counts are mutually exclusive per case. A lack of room for the expected record is distinct from an intentional refusal.
 
 Each CLI input file is limited to 9 MiB. Use the `check-memory` CLI action with `--file`, the Web **记忆测试** page, or `MemoryVault.projectCheck({ suite, baseline?, plan? })`. A baseline is the signed local `baseline` object from an earlier run or the output of `--snapshot`. Pass it back via `--baseline` with a local file. Compatibility requires the same suite, principal, tenant, project identity and vault. The receipt describes a previous run, not reconstructed historical knowledge. It never promotes an unreviewed preview to the baseline.
 

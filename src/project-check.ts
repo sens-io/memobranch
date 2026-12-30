@@ -38,24 +38,31 @@ type Suite = z.infer<typeof projectSuite>;
 function invalid(): never { throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid or incompatible project checks'); }
 const norm = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
 function evaluate(item: Suite['cases'][number], result: RecallResult, candidates: RecallResult['wikiPages']): Outcome {
-  // Test only actual claim text. Generated links, query text and citation
-  // metadata are still part of the visible payload for forbidden strings.
+  // Generated paths, timestamps and revision IDs can contain arbitrary
+  // substrings (for example the port being tested). Keep user-authored
+  // questions and restrictions in forbidden checks, never as required claims.
   const selected = new Set([...result.memories, ...result.wikiPages].map(p => p.id));
   const all = candidates.map(page => {
-    let body = page.id.startsWith('wp-') ? page.body.split(generatedLinksMarker)[0]! :
+    const wiki = page.id.startsWith('wp-');
+    const footer = page.body.lastIndexOf('\n\n## Evidence\n\n');
+    let visible = wiki ? page.body.split(generatedLinksMarker)[0]! : footer < 0 ? page.body : page.body.slice(0, footer);
+    const key = !wiki ? page.key : page.key.replace(/:version:[a-f0-9]{24}$/,'')
+      .replace(/^(?:source:ev-[a-f0-9]{12,64}|(?:query|comparison):(?:watch:)?[a-f0-9]{24,32})$/, '');
+    let body = wiki ? visible :
       page.body.replace(/^# [^\n]*\n\n/,'').split('\n\n## Applies when\n\n')[0]!;
     const analysis = '\n\n## Generated analysis\n\nGenerated analysis; not independent raw evidence.\n\n';
     const question = /^# [^\n]+\n\n## Question\n\n(`{3,})\n/.exec(body);
-    if (question && body.includes('\n\n## Cited revisions\n\n')) {
+    if (wiki && question && body.includes('\n\n## Cited revisions\n\n')) {
       const prefix = '\n' + question[1] + analysis;
       const start = body.indexOf(prefix,question[0].length);
       const end = body.lastIndexOf('\n\n## Generation\n\n');
+      if (start >= 0 && end > start) visible = body.slice(0, end);
       body = start >= 0 && end > start ? body.slice(start + prefix.length, end) : '';
     }
     const history = new Set(result.project?.checks.find(c => c.id === page.id)?.sources
       .filter(s => s.status !== 'current').map(s => s.id));
     return { selected:selected.has(page.id), body:norm(body),
-      visible:norm([page.key,page.body,...page.conditions,...page.uncertainty].join(' ')),
+      visible:norm([key,visible,...page.conditions,...page.uncertainty].join(' ')),
       citations:new Set(page.evidence.flatMap(path => path.match(/(ev-[a-f0-9]{12,64})\.md$/)?.[1] ?? []).filter(id => !history.has(id))) };
   });
   const records = all.filter(r => r.selected);

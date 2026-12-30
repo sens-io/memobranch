@@ -154,7 +154,7 @@ test('CLI reads a real signed plan, reuses equivalent role settings and reports 
   const run=(options:object,...args:string[])=>spawnSync(process.execPath,[resolve('dist/cli.js'),'check-memory','--root',vault.root,'--file',suite,...args],
     {encoding:'utf8',env:{...env,...options}});
   const preview=run({},'--plan',file);
-  assert.equal(preview.status,0,preview.stderr);
+  assert.equal(preview.status,0,preview.stdout+preview.stderr);
   const result=JSON.parse(preview.stdout);
   assert.equal(result.current.failed,1);
   assert.equal(result.proposed.failed,0);
@@ -224,4 +224,24 @@ test('retained historical evidence cannot support a current required citation',a
   await vault.reviewProject({action:'review',id:memoryId,revision:2,sources:[{id:b}],commit:hash,confirm:true});
   const r=await vault.projectCheck(request([a,b].map(id=>({id,query:'Atlas',required:[{text:'4100',citations:[id]}]}))));
   assert.deepEqual(r.rows.map(row=>row.current),['citation','pass']);
+});
+
+test('generated evidence timestamps and IDs cannot create forbidden port failures in CLI previews', async t=>{
+  const { vault,root,capture,cli }=await projectFixture(t);
+  const time=t.mock.method(Date.prototype,'toISOString',()=> '2026-01-01T00:00:42.000Z');
+  const source=await capture();
+  time.mock.restore();
+  assert.ok(source.path.includes('4200'));
+  const id=String(source.meta.id);
+  const {plan}=await vault.wikiIngest({evidenceIds:[id]});
+  const suite=join(root,'sample.json'),file=join(root,'plan.json');
+  await writeFile(suite,JSON.stringify(request([check,{...check,id:'id',forbidden:[id.slice(-7)]},
+    {...check,id:'condition',forbidden:['Atlas only']},{...check,id:'fact',forbidden:['4100']}]).suite));
+  await writeFile(file,JSON.stringify(plan));
+  const report=await vault.projectCheck({suite:JSON.parse(await readFile(suite,'utf8')),plan});
+  assert.deepEqual(report.rows.map(r=>r.proposed),['pass','pass','forbidden','forbidden']);
+  await writeFile(suite,JSON.stringify(one.suite));
+  assert.equal((await cli('check-memory','--file',suite,'--plan',file)).proposed.failed,0);
+  await vault.wikiApply(plan);
+  assert.equal((await cli('check-memory','--file',suite,'--ci')).current.failed,0);
 });
