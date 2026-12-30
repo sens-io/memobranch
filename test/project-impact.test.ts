@@ -1006,3 +1006,111 @@ test('maintenance ignores circular redirects between outdated paragraph approval
   await v.wikiApply(result.plan);
   assert.match((await v.recall('Unrelated')).text, /Unrelated fresh/);
 });
+
+test('maintenance follows an indirect paragraph through a previously compiled source summary', async (t) => {
+  const { vault: v, ev, commit, sync, fact, calls, llm } = await watched(t);
+  await commit('guide.md', fact(4200));
+  await commit('extra.md', 'Atlas host.');
+  const texts = (await sync()).entries;
+  const guide = texts.find((e) => e.path === 'guide.md')!.evidenceId!;
+  const host = texts.find((e) => e.path === 'extra.md')!.evidenceId!;
+  await v.wikiIngest({ evidenceIds: [host], apply: true });
+  await v.wikiIngest({ evidenceIds: [guide], apply: true });
+  const before = await commit('extra.md', 'Atlas host.\n\nMore detail.');
+  const other = (await sync()).entries.find((e) => e.path === 'extra.md')!.evidenceId!;
+  const id = wikiPageId('source:' + host);
+  await v.reviewProject({ action: 'both', id, revision: 1, commit: before, from: host, to: other, confirm: true });
+  await v.reviewProject({
+    action: 'review',
+    id,
+    revision: 2,
+    commit: before,
+    sources: [{ id: other, paragraph: 1 }],
+    confirm: true,
+  });
+  await commit('extra.md', 'Atlas host.');
+  const start = calls.length;
+  const pending = await list(v);
+  const item = pending.groups.find((g) => g.latest === guide)!;
+  assert.deepEqual(item.sources, [ev]);
+  assert.equal(pending.watches[0]!.ready, false);
+  assert.equal(calls.length, start);
+  assert.deepEqual(item.additional, [{ path: 'extra.md', evidenceId: host }]);
+  const draft = await v.projectImpact({ action: 'prepare', ...handle(item), confirm: true });
+  assert.ok(draft.action === 'prepare' && draft.plan);
+  assert.deepEqual(draft.plan.sourceIds.slice().sort(), [guide, host].sort());
+  const request = await v.projectImpact({ action: 'enqueue', ...handle(item), confirm: true });
+  assert.equal(request.action, 'enqueue');
+  assert.equal((await v.wikiRunJob({ id: request.job.id }))?.status, 'ready');
+  const generated = await v.wikiReviewJob(request.job.id);
+  assert.deepEqual(generated.plan.sourceIds.slice().sort(), [guide, host].sort());
+  await v.wikiApply(draft.plan);
+  const updated = (await list(v)).watches[0]!;
+  assert.equal(updated.ready, true);
+  const original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], args: object) => {
+    if (op === 'query')
+      return { answer: fact(4200), citations: [guide, host].map((id) => 'source:' + id), uncertainty: [] } as T;
+    return original<T>(op, args);
+  };
+  const refreshed = await v.projectImpact({ action: 'refresh', ...handle(updated), confirm: true });
+  assert.ok(refreshed.action === 'refresh');
+  await v.wikiApply(refreshed.plan);
+  assert.equal((await list(v)).watches[0]!.changed, false);
+});
+
+test('a revised citation waits for a full indirect source before a subscribed answer can refresh', async (t) => {
+  const { vault: v, commit, sync, calls, llm } = await projectFixture(t);
+  const rev = await commit('extra.md', 'Atlas host.');
+  const texts = (await sync()).entries;
+  const guide = texts.find((e) => e.path === 'guide.md')!.evidenceId!;
+  const host = texts.find((e) => e.path === 'extra.md')!.evidenceId!;
+  for (const s of [host, guide]) await v.wikiIngest({ evidenceIds: [s], apply: true });
+  const original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], args: object) => {
+    if (op === 'query')
+      return { answer: 'Atlas listens on 4100.', citations: ['source:' + guide], uncertainty: [] } as T;
+    return original<T>(op, args);
+  };
+  const { plan } = await v.wikiFile(await v.wikiQuery('Port?'), { title: 'Weekly port', apply: true });
+  await v.projectImpact({ action: 'watch', pageId: wikiPageId(plan.query!.key), revision: 1, confirm: true });
+  await v.reviewProject({
+    action: 'review',
+    id: wikiPageId('source:' + guide),
+    revision: 1,
+    commit: rev,
+    sources: [{ id: guide }, { id: host }],
+    confirm: true,
+  });
+  const b = await commit('extra.md', 'Atlas host.\n\nAddendum.');
+  const second = (await sync()).entries.find((e) => e.path === 'extra.md')!.evidenceId!;
+  const id = wikiPageId('source:' + host);
+  await v.reviewProject({ action: 'both', id, revision: 1, commit: b, from: host, to: second, confirm: true });
+  await v.reviewProject({
+    action: 'review',
+    id,
+    revision: 2,
+    commit: b,
+    sources: [{ id: second, paragraph: 1 }],
+    confirm: true,
+  });
+  await commit('extra.md', 'Atlas host.');
+  const before = calls.length;
+  const pending = await list(v);
+  const w = pending.watches[0]!;
+  assert.equal(w.changed, true);
+  assert.equal(w.ready, false);
+  await assert.rejects(v.projectImpact({ action: 'refresh', ...handle(w), confirm: true }), invalid);
+  assert.equal(calls.length, before);
+  const item = pending.groups.find((g) => g.latest === host)!;
+  assert.deepEqual(item.questions, [w.id]);
+  const proposal = await v.projectImpact({ action: 'prepare', ...handle(item), confirm: true });
+  assert.ok(proposal.action === 'prepare' && proposal.plan);
+  await v.wikiApply(proposal.plan);
+  const updated = (await list(v)).watches[0]!;
+  assert.ok(updated.ready);
+  const refreshed = await v.projectImpact({ action: 'refresh', ...handle(updated), confirm: true });
+  assert.ok(refreshed.action === 'refresh');
+  await v.wikiApply(refreshed.plan);
+  assert.equal((await list(v)).watches[0]!.changed, false);
+});

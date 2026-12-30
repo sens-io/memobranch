@@ -48,6 +48,14 @@ Source changes SHALL yield grouped, permission-filtered impacts and question mai
 - **WHEN** several synchronized documents support one answer and the earlier summaries are valid for individual paragraphs only
 - **THEN** the reviewer sees the additional current sources before compiling, immediate and queued drafts use the same source set, matching active jobs are reused and the subscription can be refreshed after separate approval
 
+#### Scenario: Follow the source behind a cited summary
+- **WHEN** a changed subscription or its replacement depends on a separate summary backed only by an old paragraph
+- **THEN** identify the required current file through the visible dependencies, wait for missing texts, and allow a new answer only when the approved summaries can actually be cited
+
+#### Scenario: Retry during cancellation
+- **WHEN** a duplicate maintenance task is already stopping or its worker has exited
+- **THEN** a retry must leave a runnable task, while a live equivalent task can be reused and identified in a filtered job list
+
 ### Requirement: Layered context
 A caller SHALL be able to request compact, bounded context and expand references under current authority.
 

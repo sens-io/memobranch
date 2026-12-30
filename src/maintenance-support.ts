@@ -28,6 +28,16 @@ export function maintenanceSupport(
       superseded.add(meta.id);
     }
   }
+  const dependencies = new Map<string, string[]>();
+  for (const { meta } of pages) {
+    if (meta.type === 'wiki-page') {
+      const related = new Set([...meta.links, ...Object.keys(meta.dependencies)]);
+      dependencies.set(
+        meta.id,
+        [...related].flatMap((key) => keys.get(key) ?? [])
+      );
+    }
+  }
   const supplied = new Set(
     inputs
       ?.map((id) => evidence.get(id))
@@ -48,6 +58,7 @@ export function maintenanceSupport(
       if (item) exact.add(item.path);
     }
   }
+  const missing = new Set<string>();
   let more = true;
   while (more) {
     more = false;
@@ -66,18 +77,29 @@ export function maintenanceSupport(
             return !prior || (!covered.has(prior.path) && !supplied.has(series(prior)));
           })
         ) {
+          missing.add(check.id);
           blocked.add(check.id);
           more = true;
         }
       }
     }
-    for (const { meta } of pages) {
-      if (blocked.has(meta.id) || meta.type !== 'wiki-page') continue;
-      if ([...meta.links, ...Object.keys(meta.dependencies)].some((k) => blocked.has(keys.get(k) ?? ''))) {
-        blocked.add(meta.id);
+    for (const [id, parents] of dependencies) {
+      if (blocked.has(id)) continue;
+      if (parents.some((parent) => blocked.has(parent))) {
+        blocked.add(id);
         more = true;
       }
     }
   }
-  return { blocked, superseded, old };
+  // Use the same dependency edges when explaining a missing input as when
+  // excluding its consumers. A cycle need only be visited once per request.
+  function missingSupport(id: string) {
+    const visited = new Set([id]);
+    for (const page of visited)
+      for (const parent of dependencies.get(page) ?? []) {
+        if (blocked.has(parent)) visited.add(parent);
+      }
+    return [...visited].filter((page) => missing.has(page));
+  }
+  return { blocked, superseded, old, missingSupport };
 }

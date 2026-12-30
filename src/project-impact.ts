@@ -325,7 +325,7 @@ export async function projectImpact(
           (previous || m.projectReview?.sources.some((s) => s.id === e.meta.id))
         );
       };
-      const unusable = maintenanceSupport(pages, byEvidenceId, checked, []).blocked;
+      const { blocked: unusable, missingSupport } = maintenanceSupport(pages, byEvidenceId, checked, []);
       const targetOf = (w: Watch) => {
         const prior = w.pending?.find((p) => stored.has(p.pageId + '.md'));
         if (prior) {
@@ -375,9 +375,13 @@ export async function projectImpact(
         if (involved.size) byPage.set(id, new Set([...(byPage.get(id) ?? []), ...involved]));
         return involved;
       };
-      for (const { page, cited } of affected) {
-        includePartial(page.meta.id);
-        for (const item of cited) includePartial(item.id);
+      for (const { w, page, cited } of affected) {
+        for (const id of [page.meta.id, ...cited.map((item) => item.id)]) {
+          includePartial(id);
+          for (const parent of missingSupport(id)) {
+            for (const group of includePartial(parent) ?? []) changes.get(group)?.questions.add(w.id);
+          }
+        }
       }
 
       // A summary for the current input may itself still rely on an earlier
@@ -392,18 +396,16 @@ export async function projectImpact(
             p.meta.type === 'wiki-page' &&
             p.meta.pageType === 'source' &&
             sourcePageEvidence(p.meta.key) === current.meta.id &&
-            directSupport(p, current) &&
             !blocked.has(p.meta.id)
         );
         if (summaries.some((p) => !unusable.has(p.meta.id))) continue;
+        const inputs = new Set<string>();
         for (const p of summaries) {
-          const related = includePartial(p.meta.id);
-          if (related?.size) {
-            const set = required.get(group.id) ?? new Set<string>();
-            for (const other of related) if (other !== group.id) set.add(other);
-            required.set(group.id, set);
+          for (const parent of missingSupport(p.meta.id)) {
+            for (const other of includePartial(parent) ?? []) if (other !== group.id) inputs.add(other);
           }
         }
+        if (inputs.size) required.set(group.id, inputs);
       }
       const watches = targets.map(({ w, page, q, cited }) => {
         const ids = new Set([
@@ -451,11 +453,11 @@ export async function projectImpact(
           cited.every(
             (c) =>
               c.current !== null &&
-              (!blocked.has(c.id) ||
+              (!unusable.has(c.id) ||
                 (byId.get(c.id)?.meta.projectReview?.historical ? replaced(c.id) : byPage.has(c.id) || replaced(c.id)))
           ) &&
           supports.every((item) => item.eligible.length > 0);
-        const version = hash([w, ref(page), cited, supports, changed]);
+        const version = hash([w, ref(page), cited, supports, changed, ready]);
         return {
           id: w.id,
           version,
