@@ -1,3 +1,4 @@
+import { projectAction } from './git-project.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -42,6 +43,10 @@ function route<T>(permission: Permission, schema: z.ZodType<T>, action: (vault: 
 }
 
 const routes: Record<string, Route> = {
+  'project-status': route('read', empty, vault => vault.projectStatus()),
+  'project-review': route('review', projectAction, (vault, input) => vault.reviewProject(input)),
+  recall: route('read', z.object({ query: text, maxCharacters: z.number().int().positive().optional() }).strict(),
+    (vault, { query, maxCharacters }) => vault.recall(query, maxCharacters === undefined ? {} : { maxCharacters })),
   'experience-capture': route('write', experienceCaptureToolSchema, (vault, { trace, scope, sensitivity }) => vault.experienceCapture(trace, {
     ...(scope === undefined ? {} : { scope }), ...(sensitivity === undefined ? {} : { sensitivity }),
   })),

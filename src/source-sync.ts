@@ -1,9 +1,8 @@
-import { execFile } from 'node:child_process';
+import { openProject, projectGit } from './git-project.js';
 import { lstat, realpath } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import { scanDirectory } from './directory-import.js';
 import { evidenceDigest } from './evidence.js';
@@ -21,16 +20,7 @@ type Options = z.input<typeof optionsSchema>;
 function invalid(message: string): never { throw new AgentMemoryError('VALIDATION_FAILED', message); }
 
 async function gitDocuments(root: string) {
-  const git = async (...args: string[]) => {
-    throwIfCancelled();
-    try {
-      const { stdout } = await promisify(execFile)('git', ['--no-replace-objects', ...args], {
-        cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: 1_000_000, signal: operationSignal(),
-        env: { PATH: process.env.PATH, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' }
-      });
-      return new TextDecoder('utf8', { fatal: true }).decode(stdout);
-    } catch { throwIfCancelled(); return invalid('Cannot read bounded UTF-8 content from the local Git repository'); }
-  };
+  const git = (...args: string[]) => projectGit(root, ...args);
   if ((await git('rev-parse','--show-toplevel')).replace(/\r?\n$/, '') !== root) invalid('Select the Git working tree root');
   const commit = (await git('rev-parse','--verify','HEAD^{commit}')).trim();
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) invalid('Invalid Git revision');
@@ -74,16 +64,21 @@ async function runSync(vault: MemoryVault, directory: string, options: Options, 
   }
   await checkRoot();
   if (root === target || root.startsWith(target + sep) || target.startsWith(root + sep) || root === sep) invalid('Source and vault must be separate directories');
-  const prefix = (git ? 'git+' : '') + pathToFileURL(root + sep).href;
+  const selected = git && vault.project ? await openProject(vault.project) : null;
+  if (selected && selected.worktree !== root) invalid('Select the configured worktree');
+  const origin = selected?.root ?? root;
+  if (origin === target || origin.startsWith(target + sep) || target.startsWith(origin + sep)) invalid('Source and vault must be separate directories');
+  const prefix = (git ? 'git+' : '') + pathToFileURL(origin + sep).href;
   const snapshot = git ? await gitDocuments(root) : await scanDirectory(root, true).then(({ plan, contents }) => {
     if (plan.root !== root) invalid('Source directory changed');
     return { commit: null, files: plan.files.map((file, i) => ({ path: file.path, content: contents[i]! })) };
   });
+  if (selected && snapshot.commit !== selected.commit) invalid('Source commit changed');
   const inventory = await vault.sourceInventory(prefix, scope, sensitivity);
   const known = new Map(inventory.map(item => [item.digest, item.id]));
   const missing = new Set(inventory.map(item => item.uri));
   const changes = snapshot.files.map(({ path, content }) => {
-    const uri = (git ? 'git+' : '') + pathToFileURL(join(root, path)).href;
+    const uri = (git ? 'git+' : '') + pathToFileURL(join(origin, path)).href;
     if (!uri.startsWith(prefix) || uri.length > 4096 || content.trim().length > config.limits.maxContentCharacters) invalid('Source exceeds vault limits');
     const digest = evidenceDigest(scope, sensitivity, uri, content.trim());
     const existed = missing.delete(uri);
@@ -96,6 +91,7 @@ async function runSync(vault: MemoryVault, directory: string, options: Options, 
     const saved = confirm && action !== 'retained' ? await vault.capture({ content, scope, sensitivity, sourceUri: uri, extract: false }) : null;
     entries.push({ path, action, evidenceId: saved?.evidenceId ?? known.get(digest) ?? null, commit: saved?.commit ?? null });
   }
+  await selected?.validate();
   return { root, sourceCommit: snapshot.commit, confirm, entries, absent: [...missing].sort() };
 }
 

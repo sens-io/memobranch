@@ -1,0 +1,194 @@
+import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { z } from 'zod';
+import { AgentMemoryError } from './errors.js';
+import { operationSignal, throwIfCancelled } from './operation.js';
+import { sha256 } from './utils.js';
+import type { EvidenceMeta, MarkdownDocument } from './types.js';
+
+export interface GitProject {
+  /** Trusted host paths only. root is the origin for stable evidence URIs. */
+  root: string;
+  worktree?: string;
+  mode?: 'preview' | 'enforce';
+}
+
+export function projectFromEnv(env: NodeJS.ProcessEnv = process.env): { project?: GitProject } {
+  const root = env.AMEM_PROJECT_ROOT, worktree = env.AMEM_PROJECT_WORKTREE, mode = env.AMEM_PROJECT_MODE;
+  if (root === undefined && worktree === undefined && mode === undefined) return {};
+  if (!root || !isAbsolute(root) || (worktree !== undefined && !isAbsolute(worktree)) ||
+      (mode !== undefined && mode !== 'enforce' && mode !== 'preview')) {
+    throw new AgentMemoryError('CONFIG_INVALID', 'Configure an absolute project root, optional linked worktree and preview or enforce mode');
+  }
+  return { project: { root, worktree: worktree ?? root, mode: mode ?? 'enforce' } };
+}
+
+export function projectError(): never {
+  throw new AgentMemoryError('VALIDATION_FAILED', 'Project or committed source changed or is unavailable. Check the selected worktree and review again.');
+}
+
+export const gitCommit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export const relativeFile = z.string().min(1).max(1000).refine(s => !/[\\\u0000-\u001f\u007f]/.test(s) &&
+  s.split('/').every(part => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git'));
+export const projectReviewSchema = z.object({
+  projectId: z.string().regex(/^[a-f0-9]{64}$/), commit: gitCommit, historical: z.boolean(),
+  sources: z.array(z.object({ id: z.string().regex(/^ev-[a-f0-9]{12,64}$/),
+    paragraph: z.number().int().positive().optional() }).strict()).min(1).max(100)
+}).strict();
+export type ProjectReview = z.infer<typeof projectReviewSchema>;
+export type SourceStatus = 'current' | 'changed' | 'missing' | 'unverified' | 'historical';
+export interface ProjectDecision {
+  id: string; revision: number; status: SourceStatus;
+  sources: Array<{ id: string; status: SourceStatus; match?: 'file' | 'paragraph' }>;
+}
+export interface ProjectReport {
+  commit: string | null; mode: 'enforce' | 'preview'; basis: 'committed-only'; checks: ProjectDecision[];
+}
+type Evidence = MarkdownDocument<EvidenceMeta>;
+type Reference = { id: string; revision: number; evidence: string[]; projectReview?: ProjectReview | undefined };
+
+export async function projectGit(root: string, ...args: string[]) {
+  throwIfCancelled();
+  try {
+    const { stdout } = await promisify(execFile)('git', ['--no-replace-objects', '--literal-pathspecs',
+      '-c', 'core.fsmonitor=false', ...args], {
+      cwd: root, encoding: 'buffer', timeout: 15000, maxBuffer: 1_000_000, signal: operationSignal(),
+      env: { PATH: process.env.PATH, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '0' }
+    });
+    return new TextDecoder('utf8', { fatal: true }).decode(stdout);
+  } catch { throwIfCancelled(); return projectError(); }
+}
+const line = (s: string) => s.replace(/\r?\n$/, '');
+
+async function repository(root: string) {
+  const top = line(await projectGit(root, 'rev-parse', '--show-toplevel'));
+  if (top !== root) projectError();
+  return realpath(resolve(root, line(await projectGit(root, 'rev-parse', '--git-common-dir'))));
+}
+
+export async function openProject(input: GitProject) {
+  if (!isAbsolute(input.root) || !isAbsolute(input.worktree ?? input.root) ||
+      !['preview','enforce'].includes(input.mode ?? 'enforce')) projectError();
+  const root = await realpath(input.root), worktree = await realpath(input.worktree ?? input.root);
+  const common = await repository(root);
+  if (worktree !== root && await repository(worktree) !== common) projectError();
+  const head = async () => {
+    const result = line(await projectGit(worktree, 'rev-parse', '--verify', 'HEAD^{commit}'));
+    if (!gitCommit.safeParse(result).success) projectError();
+    return result;
+  };
+  const commit = await head();
+  const projectId = sha256(JSON.stringify(['local-git-v1', root, common]));
+  const prefix = 'git+' + pathToFileURL(root + sep).href;
+  const path = (uri: string) => {
+    if (!uri.startsWith(prefix)) return null;
+    try {
+      const name = relative(root, fileURLToPath(uri.slice(4))).split(sep).join('/');
+      if ('git+' + pathToFileURL(join(root, name)).href !== uri || !relativeFile.safeParse(name).success ||
+          !/\.(md|markdown|txt)$/i.test(name) || name.split('/').some(part => part.startsWith('.') ||
+            ['vendor','node_modules','build','dist','coverage'].includes(part))) return null;
+      return name;
+    } catch { return null; }
+  };
+  const blobs = new Map<string, string | null>();
+  async function blob(name: string) {
+    if (!relativeFile.safeParse(name).success) projectError();
+    if (!blobs.has(name)) {
+      if (blobs.size >= 200) throw new AgentMemoryError('CONTENT_TOO_LARGE', 'Too many project references');
+      const entry = await projectGit(worktree, 'ls-tree', '-z', commit, '--', name);
+      const found = /^(?:100644|100755) blob ([a-f0-9]{40,64})\t([^\0]+)\0$/.exec(entry);
+      blobs.set(name, found && found[2] === name ? found[1]! : null);
+    }
+    return blobs.get(name)!;
+  }
+  const texts = new Map<string, string>();
+  let total = 0;
+  async function text(uri: string) {
+    const name = path(uri);
+    if (!name) return undefined;
+    const id = await blob(name);
+    if (!id) return null;
+    if (!texts.has(id)) {
+      const value = await projectGit(worktree, 'cat-file', 'blob', id);
+      total += Buffer.byteLength(value);
+      if (total > 5_000_000 || value.includes('\0')) projectError();
+      texts.set(id, value.trim());
+    }
+    return texts.get(id)!;
+  }
+  async function validate() {
+    throwIfCancelled();
+    if (commit !== await head() || common !== await repository(worktree) ||
+        (worktree !== root && common !== await repository(root))) projectError();
+  }
+  return { projectId, root, worktree, commit, prefix, path, blob, text, validate };
+}
+export type ProjectSnapshot = Awaited<ReturnType<typeof openProject>>;
+
+export function sourceBody(source: Evidence) { return source.body.slice(('# Evidence ' + source.meta.id + '\n\n').length); }
+
+// A reviewer selects a complete paragraph. Include all preceding text (headings,
+// units and caveats). An ambiguous duplicate is never considered a stable anchor.
+function paragraph(text: string, n: number) {
+  const blocks = text.split(/\r?\n[ \t]*\r?\n+/);
+  const block = blocks[n - 1];
+  return block && blocks.indexOf(block) === blocks.lastIndexOf(block) ? blocks.slice(0, n).join('\n\n') : undefined;
+}
+
+export async function checkReferences(record: Reference, evidence: Map<string, Evidence>, project: ProjectSnapshot | undefined): Promise<ProjectDecision | undefined> {
+  const review = record.projectReview;
+  const refs = record.evidence.map(p => evidence.get(p));
+  const git = refs.filter((s): s is Evidence => !!s?.meta.sourceUri?.startsWith('git+file:'));
+  if (!review && (!git.length || !project) && !refs.includes(undefined)) return undefined;
+  const result: ProjectDecision = { id: record.id, revision: record.revision, status: 'current', sources: [] };
+  if (!project || refs.includes(undefined) || (review && review.projectId !== project.projectId)) return { ...result, status: 'unverified' };
+
+  const selected = new Map(review?.sources.map(s => [s.id, s]));
+  if (review && (!selected.size || selected.size !== review.sources.length || [...selected.keys()].some(id => !git.some(s => s.meta.id === id)) ||
+      git.some(s => !git.some(active => selected.has(active.meta.id) && active.meta.sourceUri === s.meta.sourceUri)))) {
+    return { ...result, status: 'unverified' };
+  }
+  if (review?.historical) return { ...result, status: 'historical', sources: git.map(s => ({ id: s.meta.id, status: 'historical' as const })) };
+  for (const source of git) {
+    const id = source.meta.id;
+    if (review && !selected.has(id)) { result.sources.push({ id, status: 'historical' }); continue; }
+    const current = await project.text(source.meta.sourceUri!);
+    const original = sourceBody(source);
+    const n = selected.get(id)?.paragraph;
+    const anchor = n && paragraph(original, n);
+    const match = n && !anchor ? undefined : current === original ? 'file'
+      : n && anchor && current && anchor === paragraph(current, n) ? 'paragraph' : undefined;
+    const status = current === undefined ? 'unverified' : current === null ? 'missing' : match ? 'current' : 'changed';
+    result.sources.push({ id, status, ...(match ? { match } : {}) });
+    if (status !== 'current') result.status = status;
+  }
+  return result;
+}
+
+export type ProjectPage = MarkdownDocument<import('./types.js').MemoryMeta | import('./wiki-types.js').WikiPageMeta>;
+
+export async function projectChecks(input: GitProject | undefined, pages: ProjectPage[], evidence: Map<string, Evidence>,
+    project?: ProjectSnapshot) {
+  const selected = project ?? (input && await openProject(input));
+  const checks: ProjectDecision[] = [];
+  const blocked = new Set<string>();
+  for (const page of pages) {
+    throwIfCancelled();
+    if (!selected && !page.meta.projectReview) continue;
+    const result = await checkReferences(page.meta, evidence, selected);
+    if (!result) continue;
+    checks.push(result);
+    if (result.status !== 'current' && input?.mode !== 'preview') blocked.add(page.meta.id);
+  }
+  const report: ProjectReport = { commit: selected?.commit ?? null, mode: input?.mode ?? 'enforce', basis: 'committed-only', checks };
+  return { blocked, report, project: selected };
+}
+
+export const projectAction = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('approve'), candidate: z.string().min(1).max(100), commit: gitCommit, confirm: z.literal(true) }).strict(),
+  z.object({ action: z.literal('review'), id: z.string().min(1).max(100), revision: z.number().int().positive(),
+    commit: gitCommit, sources: projectReviewSchema.shape.sources, historical: z.boolean().default(false), confirm: z.literal(true) }).strict()
+]);

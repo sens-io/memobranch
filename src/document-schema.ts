@@ -1,3 +1,4 @@
+import { projectReviewSchema } from './git-project.js';
 import { feedbackSchema } from './adaptive-recall.js';
 import { AgentMemoryError } from './errors.js';
 import { assertEvidenceDocument } from './evidence.js';
@@ -68,6 +69,7 @@ function assertMemoryDocument(document: MarkdownDocument<Record<string, unknown>
   stringArray(meta, 'tags', path);
   positiveInteger(meta, 'revision', path);
   if (meta.feedback !== undefined && !feedbackSchema.safeParse(meta.feedback).success) fail(path, 'invalid memory feedback');
+  if (meta.projectReview !== undefined && !projectReviewSchema.safeParse(meta.projectReview).success) fail(path, 'invalid project review');
   assertFactValidity(meta);
   optionalIsoDate(meta, 'expiresAt', path);
   optionalStringArray(meta, 'supersedes', path);

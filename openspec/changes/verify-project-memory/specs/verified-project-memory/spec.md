@@ -1,0 +1,51 @@
+## ADDED Requirements
+
+### Requirement: Project evidence at use time
+A bound reader SHALL distinguish current Git evidence from changed, missing or unverified references without promoting newly imported text.
+
+#### Scenario: Opposing versions of one claim
+- **WHEN** a committed guide changes on another branch and later returns to the original content
+- **THEN** both ordinary and Wiki contexts withhold stale facts, explain the change and restore matching facts without rewriting evidence
+
+#### Scenario: Independent worktrees and review
+- **WHEN** a user explicitly binds a linked checkout or approves another version
+- **THEN** identical documents are reusable, unrelated repositories remain distinct, and a stale approval is rejected
+
+### Requirement: Private task continuation
+A handoff SHALL identify the receiving actor and project, distinguish observed from reported work, expire and convey no execution authority.
+
+#### Scenario: Resume after a change
+- **WHEN** the recipient resumes one of multiple tasks after the source, vault or selected paths change
+- **THEN** the recipient sees the selected progress and drift to recheck, and another actor or project cannot resume it
+
+### Requirement: Project memory checks
+Local regression checks SHALL compare expected, forbidden and cited facts, abstentions and compatible baseline changes without writing proposed knowledge.
+
+#### Scenario: Review a proposed answer change
+- **WHEN** an authorized reviewer evaluates a pending Wiki plan
+- **THEN** the comparison shows newly failing and passing checks without publishing the plan or exposing raw results in the CI summary
+
+### Requirement: Actionable maintenance
+Source changes SHALL yield grouped, permission-filtered impacts and question maintenance with explicit review.
+
+#### Scenario: Review a change once
+- **WHEN** a changed document supports multiple records or saved questions
+- **THEN** a reviewer can inspect impacts, defer or dismiss that change and explicitly prepare an update without automatic approval
+
+### Requirement: Layered context
+A caller SHALL be able to request compact, bounded context and expand references under current authority.
+
+#### Scenario: Full record exceeds budget
+- **WHEN** a complete record cannot fit
+- **THEN** a permitted index entry can fit in its place without partial instructions and a revoked or changed record cannot be expanded from an old pointer
+
+### Requirement: Transferable learning
+Reusable procedures SHALL retain review and test provenance, and exported notes SHALL be reviewed and eligible at publication.
+
+#### Scenario: Dependent code changes
+- **WHEN** a validated practice depends on a changed test or implementation
+- **THEN** the user can identify what to recheck before reusing it
+
+#### Scenario: Exchange a set of linked notes
+- **WHEN** approved notes are exported or edits are returned
+- **THEN** preserve relative relationships, provenance and review, reject stale selections and never silently overwrite canonical text

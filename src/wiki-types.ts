@@ -46,6 +46,7 @@ export interface WikiPageDraft {
 }
 
 export interface WikiPageMeta {
+  projectReview?: import('./git-project.js').ProjectReview;
   id: string;
   type: 'wiki-page';
   key: string;
@@ -95,6 +96,7 @@ export interface WikiReceiptMeta {
 }
 
 export interface WikiPlan {
+  project?: { projectId: string; commit: string } | undefined;
   version: 1;
   vaultId: string;
   kind: 'compile' | 'file' | 'repair' | 'merge' | 'integrate';

@@ -9,7 +9,7 @@ import type { VaultConfig } from './types.js';
 const decision = z.object({
   id: z.string().max(200), revision: z.number().int().positive(), rank: z.number().int().positive(),
   score: z.number().finite(), baseline: z.number().finite(), semantic: z.boolean(),
-  reason: z.enum(['selected', 'budget', 'duplicate', 'limit'])
+  reason: z.enum(['selected', 'budget', 'duplicate', 'limit', 'project'])
 }).strict();
 export type RecallDecision = z.infer<typeof decision>;
 const receipt = z.object({

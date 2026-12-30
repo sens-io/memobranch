@@ -1,3 +1,4 @@
+import { projectFromEnv } from './git-project.js';
 import { isAbsolute, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool, validateJsonSchemaValue, type ToolDefinition } from '@deepseek-ai/dsh-tools';
@@ -95,7 +96,7 @@ export function apply(ctx: Context, config: Config): void {
   const resolved = resolveConfig(config);
   const principal = principalFromEnv();
   const vaultRoot = resolve(resolved.vaultRoot || process.env.AMEM_VAULT || process.cwd());
-  const vault = new MemoryVault(vaultRoot, { principal });
+  const vault = new MemoryVault(vaultRoot, { principal, ...projectFromEnv() });
   const lifetime = { controller: new AbortController(), pending: new Set<Promise<unknown>>() };
   lifetimes.set(vault, lifetime);
   ctx.effect(() => async () => {

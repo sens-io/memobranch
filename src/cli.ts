@@ -6,6 +6,7 @@ import { AgentMemoryError, toAgentMemoryError } from './errors.js';
 import { MaintenanceService } from './maintenance.js';
 import { authorize, localAdminPrincipal, principalFromEnv, type Principal } from './policy.js';
 import { memoryKinds, scopes, sensitivities, type Actor, type MemoryKind, type Scope, type Sensitivity } from './types.js';
+import { projectFromEnv } from './git-project.js';
 import { MemoryVault } from './vault.js';
 import { startDemo } from './demo.js';
 import { startWebServer } from './web.js';
@@ -62,7 +63,8 @@ async function main(): Promise<void> {
   const root = resolve(flagString(parsed, 'root') ?? process.cwd());
   const actor = actorFrom(parsed);
   const principal = hasPolicyEnvironment() ? principalFromEnv() : localAdminPrincipal(actor);
-  const vault = new MemoryVault(root, { principal });
+  const projectOptions = projectFromEnv();
+  const vault = new MemoryVault(root, { principal, ...projectOptions });
 
   switch (parsed.command) {
     case 'cloud':
@@ -363,6 +365,12 @@ async function main(): Promise<void> {
     case 'wiki':
       await wikiCommand(vault, parsed);
       return;
+    case 'project': {
+      if (parsed.positionals[0] === 'status') print(await vault.projectStatus());
+      else if (parsed.positionals[0] === 'review') print(await vault.reviewProject(await readImportPreview(requiredFlag(parsed, 'file'))));
+      else throw new Error('Use project status or project review --file FILE');
+      return;
+    }
     case 'branch': {
       const file = requiredFlag(parsed, 'file');
       if (file === '-') throw new Error('Branch actions require a local JSON file');
@@ -377,7 +385,7 @@ async function main(): Promise<void> {
       return;
     case 'web': {
       if (parsed.flags.has('host')) throw new Error('Web management binds only to 127.0.0.1; --host is not supported');
-      const handle = await startWebServer(root, { principal, port: numberFlag(parsed, 'port', 0) });
+      const handle = await startWebServer(root, { principal, ...projectOptions, port: numberFlag(parsed, 'port', 0) });
       print({ status: 'web', url: handle.url, token: handle.token, notice: 'Enter this token in the browser. Keep it private; restart rotates it.' });
       await new Promise<void>((resolveStop) => {
         const stop = () => { void handle.stop().finally(resolveStop); };
@@ -897,6 +905,7 @@ Usage:
   amem profile | suggestions [--offset N] [--limit N]
   amem feedback <memory-id> helpful|harmful --expected-revision N
   amem impact <page-key> [--at ISO_TIMESTAMP]
+  amem project status | project review --file FILE  (host AMEM_PROJECT_ROOT, optional AMEM_PROJECT_WORKTREE and AMEM_PROJECT_MODE)
   amem debug-recall <query> [--receipt FILE] [--adaptive] [--limit N] [--max-chars N]
   amem recall <query> [--adaptive] [--max-chars N] [--max-tokens N] | explain <query> [--semantic]
   amem context <query> [--max-tokens N] [--resident-share 0.25] [--json] | ask <question> | get <id> | history

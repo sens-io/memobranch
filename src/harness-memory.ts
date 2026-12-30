@@ -58,7 +58,8 @@ export function registerAutomaticMemory(ctx: Context, vault: MemoryVault, princi
         limit: options.limit, maxCharacters: Math.max(1, options.maxContextCharacters - INTRODUCTION.length),
         includeSensitive: false, includeSecret: false, semantic: false,
       }));
-      text = `${INTRODUCTION}${recalled.text || 'No matching approved records fit the allowed budget.'}`;
+      const caution = recalled.project?.checks.some(c => c.status !== 'current') ? 'Check changed project references against the current checkout.\n' : '';
+      text = `${INTRODUCTION}${caution}${recalled.text || 'No matching approved records fit the allowed budget.'}`;
     } catch (error) {
       if (error instanceof AgentMemoryError && error.code === 'OPERATION_CANCELLED') throw error;
       text = 'MemoBranch automatic recall is unavailable for this request. Do not infer any remembered facts.';

@@ -42,3 +42,5 @@ export type { SharedWikiImportPlan, SharedWikiImportPrepareOptions } from './sha
 export type { WikiImportArtifact, WikiImportRestrictions } from './wiki-import-artifact.js';
 export { startCloudWikiServer } from './shared-wiki-cloud-server.js';
 export type { CloudWikiServerOptions, CloudWikiServerHandle } from './shared-wiki-cloud-server.js';
+export { openProject, projectFromEnv } from './git-project.js';
+export type { GitProject, ProjectDecision, ProjectReport, ProjectReview } from './git-project.js';

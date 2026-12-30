@@ -1,3 +1,4 @@
+import { checkReferences, openProject, projectAction, projectChecks, projectError, sourceBody, type GitProject, type ProjectReport, type ProjectPage } from './git-project.js';
 import { memoryBranch } from './memory-branch.js';
 import { inspectGraph, graphInput } from './wiki-graph.js';
 import { inspectRecall, debugOptions, type RecallDecision } from './recall-debug.js';
@@ -55,6 +56,7 @@ import { reviewDiff } from './review-diff.js';
 import { assertWikiImportTime, isWikiImportUri, readWikiImportArtifact, wikiImportRestrictions } from './wiki-import-artifact.js';
 
 export interface MemoryVaultOptions {
+  project?: GitProject;
   /** @internal Do not inherit Git paths or user configuration in a disposable demo. */
   isolatedGit?: boolean;
   llm?: LlmClient;
@@ -89,6 +91,7 @@ export interface ConsolidationResult {
 }
 
 export interface RecallResult {
+  project?: ProjectReport;
   text: string;
   memories: SearchHit[];
   wikiPages: Array<{ key: string; id: string; path: string; revision: number; body: string; conditions: string[]; uncertainty: string[]; evidence: string[]; validFrom?: string; validUntil?: string }>;
@@ -108,6 +111,7 @@ interface ErasureIntent {
 }
 
 export class MemoryVault {
+  readonly project: GitProject | undefined;
   readonly root: string;
   readonly git: GitStore;
   readonly llm: LlmClient;
@@ -122,6 +126,7 @@ export class MemoryVault {
 
   private wikiEngine(readSnapshot = <T>(permission: Permission, action: () => Promise<T>) => this.settledRead(action, permission)): WikiEngine {
     return new WikiEngine({
+      project: this.project,
       principal: this.principal,
       llm: this.llm,
       config: () => this.config(),
@@ -137,8 +142,8 @@ export class MemoryVault {
         // Opaque identities only: this globally visible journal must not expose logical keys.
         await this.appendManaged('log.md', `\n<!-- wiki-event ${JSON.stringify({ version: 1, at: nowIso(), operation, actor: safeLogToken(this.principal.id), pageIds, parentCommit })} -->\n`);
       },
-      mutate: (permission, operation, action, validateBeforeCommit, noCommitIf) => this.withMutation(permission, this.principal, operation, `wiki: ${operation}`, action,
-        undefined, { ...(validateBeforeCommit ? { validateBeforeCommit } : {}), ...(noCommitIf ? { noCommitIf } : {}) }),
+      mutate: (permission, operation, action, validateBeforeCommit, noCommitIf, revalidateBeforeCommit) => this.withMutation(permission, this.principal, operation, `wiki: ${operation}`, action,
+        undefined, { ...(revalidateBeforeCommit ? { revalidateBeforeCommit } : {}), ...(validateBeforeCommit ? { validateBeforeCommit } : {}), ...(noCommitIf ? { noCommitIf } : {}) }),
     });
   }
 
@@ -378,6 +383,105 @@ export class MemoryVault {
     }
     return result;
   }
+  async projectStatus() {
+    return this.settledRead(async () => {
+      if (!this.project) return { configured: false as const };
+      const snapshot = await openProject(this.project);
+      const pages = await this.wikiEngine().referencePages({});
+      const evidence = await this.readDirectory<EvidenceMeta>('evidence', 'read', {});
+      const { report } = await projectChecks(this.project, pages, new Map(evidence.map(e => [e.path, e])), snapshot);
+      await snapshot.validate();
+      const titles = new Map(pages.map(({ meta }) => [meta.id, meta.type === 'memory' ? meta.key : meta.title]));
+      return { configured: true as const, ...report, checks: report.checks.map(item => ({ ...item, title: titles.get(item.id) })) };
+    });
+  }
+
+  /** Review is local and explicit. A new version must demonstrably differ from the
+   * other live versions of the same key at the same source location. */
+  async reviewProject(input: unknown) {
+    const parsed = projectAction.safeParse(input);
+    if (!parsed.success || !this.project) projectError();
+    const action = parsed.data, identity = stableWikiJson(this.principal);
+    authorize(this.principal, 'read');
+    authorize(this.principal, 'review');
+    const project = await openProject(this.project);
+    if (action.commit !== project.commit) projectError();
+    const result = await this.withMutation('review', this.principal, 'project-review', 'memory: review project references', async () => {
+      const evidence = new Map((await this.readDirectory<EvidenceMeta>('evidence', 'read', {})).map(e => [e.path, e]));
+      const gitSources = (paths: string[]) => {
+        const sources = paths.map(path => evidence.get(path) ?? projectError());
+        for (const source of sources) authorize(this.principal, 'review', source.meta);
+        return sources.filter(s => s.meta.sourceUri?.startsWith('git+file:'));
+      };
+      const base = { projectId: project.projectId, commit: project.commit, historical: false };
+      const pages = (await this.readDirectory<MemoryMeta | WikiPageMeta>('wiki', 'read', {}))
+        .filter(p => (p.meta.type === 'memory' || p.meta.type === 'wiki-page') && p.meta.status === 'active');
+      if (action.action === 'review') {
+        const page = pages.find(p => p.meta.id === action.id) ?? projectError();
+        const meta = page.meta;
+        authorize(this.principal, 'review', meta);
+        const git = gitSources(meta.evidence);
+        if (meta.revision !== action.revision || action.sources.some(s => !git.some(g => g.meta.id === s.id)) ||
+            git.some(s => !project.path(s.meta.sourceUri!))) projectError();
+        const projectReview = { ...base, sources: action.sources, historical: action.historical };
+        if ((await checkReferences({ ...meta, projectReview }, evidence, project))?.status !== (action.historical ? 'historical' : 'current')) projectError();
+        if (meta.type === 'memory' && !action.historical) {
+          for (const other of pages) {
+            const m = other.meta;
+            if (m.type !== 'memory' || m.id === meta.id || m.scope !== meta.scope || m.kind !== meta.kind ||
+                normalizeKey(m.key) !== normalizeKey(meta.key)) continue;
+            const status = (await checkReferences(m, evidence, project))?.status;
+            if (!status || status === 'current') projectError();
+          }
+        }
+        meta.projectReview = projectReview;
+        meta.revision++;
+        meta.updatedAt = nowIso();
+        await this.writeDocument(page);
+        await this.appendLog('project-review', this.principal, safeLogToken(meta.id));
+        return { id: meta.id, revision: meta.revision };
+      }
+      const candidate = (await this.readDirectory<CandidateMeta>('candidates', 'read', {}))
+        .find(c => c.meta.id === action.candidate && c.meta.status === 'pending') ?? projectError();
+      authorize(this.principal, 'review', candidate.meta);
+      const sources = gitSources(candidate.meta.evidence);
+      if (sources.length !== 1 || await project.text(sources[0]!.meta.sourceUri!) !== sourceBody(sources[0]!)) projectError();
+      const review = { ...base, sources: [{ id: sources[0]!.meta.id }] };
+      for (const old of pages) {
+        const m = old.meta;
+        if (m.type !== 'memory' || m.scope !== candidate.meta.scope || m.kind !== candidate.meta.kind ||
+            normalizeKey(m.key) !== normalizeKey(candidate.meta.key)) continue;
+        authorize(this.principal, 'review', m);
+        const prior = gitSources(m.evidence);
+        if (prior.length !== 1 || prior[0]!.meta.sourceUri !== sources[0]!.meta.sourceUri ||
+            (await checkReferences(m, evidence, project))?.status !== 'changed') projectError();
+        if (!m.projectReview) {
+          m.projectReview = { ...base, sources: [{ id: prior[0]!.meta.id }] };
+          m.revision++; m.updatedAt = nowIso();
+          await this.writeDocument(old);
+        }
+      }
+      const created = await this.promoteCandidate(candidate, [], true);
+      created.meta.projectReview = review;
+      await this.writeDocument(created);
+      await this.appendLog('project-approve', this.principal, safeLogToken(created.meta.id));
+      return { id: created.meta.id, revision: created.meta.revision };
+    }, undefined, { revalidateBeforeCommit: project.validate, validateBeforeCommit: () => {
+      if (identity !== stableWikiJson(this.principal)) projectError();
+    } });
+    return { ...result.value, commit: result.commit };
+  }
+
+  private async checkedProject(pages: ProjectPage[], options: SearchOptions) {
+    const checked = this.project ? pages : pages.filter(p => p.meta.projectReview);
+    if (!checked.length && !this.project) return undefined;
+    const evidence = new Map<string, MarkdownDocument<EvidenceMeta>>();
+    for (const path of unique(checked.flatMap(p => p.meta.evidence))) {
+      evidence.set(path, await this.readDocument<EvidenceMeta>(path, 'read', options));
+    }
+    return projectChecks(this.project, checked, evidence);
+  }
+
   async memoryBranch(input: unknown) {
     return memoryBranch(this, this.encryption, input, action => this.settledRead(action),
       (plan, check) => this.wikiEngine().apply(plan, check));
@@ -387,7 +491,7 @@ export class MemoryVault {
     const bound = async (ceiling: WikiJobCeiling, review = false) => {
       const config = await this.config();
       if (review) for (const scope of ceiling.scopes) authorize(this.principal, 'review', { tenantId: config.tenantId, scope, sensitivity: ceiling.maxSensitivity });
-      return new MemoryVault(this.root, { llm: this.llm, isolatedGit: this.git.isolated, ...(this.journalKey === undefined ? {} : { masterKey: this.journalKey }),
+      return new MemoryVault(this.root, { ...(this.project ? { project: this.project } : {}), llm: this.llm, isolatedGit: this.git.isolated, ...(this.journalKey === undefined ? {} : { masterKey: this.journalKey }),
         principal: { id: this.principal.id, name: this.principal.name, tenantId: config.tenantId,
           ...(this.principal.email === undefined ? {} : { email: this.principal.email }),
           permissions: review ? ['read', 'review'] : ['read', 'write'], scopes: [...ceiling.scopes], maxSensitivity: ceiling.maxSensitivity } });
@@ -463,6 +567,7 @@ export class MemoryVault {
   constructor(root = process.cwd(), options: MemoryVaultOptions | LlmClient = {}) {
     this.root = resolve(root);
     const normalized = options instanceof LlmClient ? { llm: options } : options;
+    this.project = normalized.project && Object.freeze({ ...normalized.project });
     this.llm = normalized.llm ?? new LlmClient();
     this.principal = normalized.principal ?? localAdminPrincipal();
     this.git = new GitStore(this.root, normalized.isolatedGit);
@@ -933,6 +1038,10 @@ export class MemoryVault {
           memory.meta.kind === candidate.meta.kind &&
           normalizeKey(memory.meta.key) === normalizeKey(candidate.meta.key),
         );
+        if (matching.some(m => m.meta.projectReview)) {
+          result.deferred.push(candidate.meta.id);
+          continue;
+        }
         const same = matching.find((memory) => normalizeStatement(memory.body) === normalizeStatement(candidate.body));
         if (same) {
           mergeDerivation(same, candidate);
@@ -999,6 +1108,7 @@ export class MemoryVault {
         ['active', 'conflicted'].includes(memory.meta.status) && memory.meta.scope === candidate.meta.scope &&
         memory.meta.kind === candidate.meta.kind && normalizeKey(memory.meta.key) === normalizeKey(candidate.meta.key),
       );
+      if (conflicts.some(m => m.meta.projectReview)) throw new AgentMemoryError('VALIDATION_FAILED', 'Use project review for a version-specific fact');
       const same = conflicts.find((memory) => normalizeStatement(memory.body) === normalizeStatement(candidate.body));
       if (same) {
         const timestamp = nowIso();
@@ -1263,7 +1373,9 @@ export class MemoryVault {
     if (!Number.isSafeInteger(requested) || requested < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Recall character budget must be a positive integer');
     return this.settledRead(async () => {
       const config = await this.config();
-      const records = await this.recallRecords(query, options.adaptive === true ? { ...options, limit: config.limits.maxResults } : options);
+      const hits = await this.recallRecords(query, options.adaptive || this.project ? { ...options, limit: config.limits.maxResults } : options);
+      const checked = await this.checkedProject(hits.map(item => item.document), options);
+      const records = checked ? hits.filter(item => !checked.blocked.has(item.record.id)) : hits;
       const baseline = decisions ? new Map(records.map(item => [item.record.id, item.hit.score])) : undefined;
       let limited: typeof records = [];
       if (options.adaptive === true) {
@@ -1277,7 +1389,7 @@ export class MemoryVault {
         const limit = options.limit ?? 8;
         if (!Number.isSafeInteger(limit) || limit < 1) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid adaptive recall limit');
         limited = records.splice(limit);
-      }
+      } else if (this.project) limited = records.splice(Math.max(1, options.limit ?? 8));
       const packed = packContext(records.map(({ record }) => ({ id: record.id, section: 'retrieved', text: JSON.stringify(record) })),
         { ...options, maxCharacters: Math.min(requested, config.limits.maxContextCharacters) });
       const selected = new Set(packed.selected.map(block => block.id));
@@ -1289,7 +1401,12 @@ export class MemoryVault {
             reason: index >= records.length ? 'limit' : selected.has(record.id) ? 'selected' : omitted.get(record.id) ?? 'budget' });
         }
       }
-      return { text: packed.text, truncated: packed.truncated, budget: packed.budget,
+      if (decisions && checked) for (const { record, hit } of hits) {
+        if (checked.blocked.has(record.id)) decisions.push({ id: record.id, revision: record.revision, rank: decisions.length + 1,
+          baseline: hit.score, score: hit.score, semantic: hit.semanticApplied === true, reason: 'project' });
+      }
+      await checked?.project?.validate();
+      return { text: packed.text, truncated: packed.truncated, budget: packed.budget, ...(checked && { project: checked.report }),
         memories: records.filter(item => selected.has(item.record.id) && item.ordinary).map(({ hit, record }) => ({ ...hit, snippet: record.body })),
         wikiPages: records.filter(item => selected.has(item.record.id) && !item.ordinary).map(item => item.record) };
     });
@@ -1428,16 +1545,19 @@ export class MemoryVault {
     authorize(this.principal, 'read');
     return this.settledRead(async () => {
     const config = await this.config();
-    const recalled = await this.recallRecords(query, options);
-    const residentMemories = (await this.readDirectory<MemoryMeta>('wiki', 'read', options))
+    const matches = await this.recallRecords(query, this.project ? { ...options, limit: config.limits.maxResults } : options);
+    const residents = (await this.readDirectory<MemoryMeta>('wiki', 'read', options))
       .filter((memory) => memory.meta.type === 'memory' && memory.meta.status === 'active')
       .filter((memory) => !memory.meta.expiresAt || Date.parse(memory.meta.expiresAt) > Date.now())
       .filter((memory) => factEffectiveAt(memory.meta))
       .filter((memory) => config.policy.residentSensitivities.includes(memory.meta.sensitivity))
       .filter((memory) => memory.meta.sensitivity !== 'sensitive' || options.includeSensitive === true)
       .filter((memory) => memory.meta.sensitivity !== 'secret' || options.includeSecret === true)
-      .sort((a, b) => residentRank(a) - residentRank(b) || b.meta.confidence - a.meta.confidence || b.meta.updatedAt.localeCompare(a.meta.updatedAt))
-      .slice(0, config.residentBudget);
+      .sort((a, b) => residentRank(a) - residentRank(b) || b.meta.confidence - a.meta.confidence || b.meta.updatedAt.localeCompare(a.meta.updatedAt));
+    const docs = new Map([...residents, ...matches.map(item => item.document)].map(page => [page.meta.id, page]));
+    const checked = await this.checkedProject([...docs.values()], options);
+    const residentMemories = residents.filter(page => !checked?.blocked.has(page.meta.id)).slice(0, config.residentBudget);
+    const recalled = matches.filter(item => !checked?.blocked.has(item.record.id)).slice(0, Math.max(1, options.limit ?? 8));
     const blocks: ContextBlock[] = residentMemories.map(memory => ({ id: memory.meta.id, section: 'resident',
       text: JSON.stringify({ key: memory.meta.key, id: memory.meta.id, path: memory.path, revision: memory.meta.revision,
         body: memory.body, conditions: [...memory.meta.conditions, ...factValidityConditions(memory.meta)], uncertainty: [],
@@ -1464,11 +1584,13 @@ export class MemoryVault {
             throw new AgentMemoryError('VALIDATION_FAILED', 'Memory context changed or is no longer currently effective; ask again');
           }
         }
+        await checked?.project?.validate();
         assertCurrentTime();
       });
       assertCurrentTime();
     };
-    return { result: { text: packed.text, budget: packed.budget, truncated: packed.truncated,
+    await checked?.project?.validate();
+    return { result: { ...(checked && { project: checked.report }), text: packed.text, budget: packed.budget, truncated: packed.truncated,
       records: packed.selected.map(({ id, section }) => ({ id, section })) }, validate };
     });
   }
