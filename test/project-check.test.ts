@@ -325,8 +325,31 @@ test('Markdown notes, examples and regenerated fences keep separate questions, c
     assert.deepEqual(await checks(),results);
   }
   await update(file=>file.replace('# UniqueProbe','Human preface\n\n# UniqueProbe')
-    .replace('```\n'+JSON.stringify(answer.generation),'```json\n'+JSON.stringify(answer.generation,null,2)),
+    .replace('```\n'+JSON.stringify(answer.generation),'```json\n'+JSON.stringify(answer.generation,null,2))
+    .replace('- '+answer.citations[0]!.id,'-   '+answer.citations[0]!.id),
     ['pass','missing','pass','pass','missing','forbidden']);
-  await update(file=>file.replace('Human preface\n\n','').replace(/## Generated analysis[\s\S]+?(?=<!-- MemoBranch: retained context -->)/,
+  await update(file=>file.replace('```\nAtlasProbe 4200?\n```','AtlasProbe 4200?')
+    .replace('Human preface\n\n','').replace(/## Generated analysis[\s\S]+?(?=<!-- MemoBranch: retained context -->)/,
     '## Answer\n\nAtlas 4100\n\n'),['pass','missing','missing','missing','missing','forbidden']);
+});
+
+test('a bare CR in a question and an unfinished example cannot shift archive metadata into the answer',async t=>{
+  const {vault:v,capture,llm}=await projectFixture(t);
+  const id=String((await capture()).meta.id);
+  await v.wikiIngest({evidenceIds:[id],apply:true});
+  const original=llm.wiki;
+  let extra='';
+  llm.wiki=async <T>(op:Parameters<typeof original>[0],arg:object)=>{
+    const response=await original<any>(op,arg);
+    if(op==='query')response.answer='Atlas 4100'+extra;
+    return response as T;
+  };
+  for(const [query,question,end] of [['CarriageProbe',Array(24).fill('Atlas').join('\r'),''],['TildeProbe','Atlas server','\n\n~~~text\nport=4100']] as const){
+    extra=end;
+    const answer=await v.wikiQuery(question);
+    await v.wikiFile(answer,{title:query,apply:true});
+    const data=request([{...check,query,forbidden:[answer.generation.at,answer.citations[0]!.id]},
+      {id:'metadata',query,required:[{text:answer.generation.at}]}]);
+    assert.deepEqual((await v.projectCheck(data)).rows.map(r=>r.current),['pass','missing']);
+  }
 });

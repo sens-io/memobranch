@@ -278,11 +278,20 @@ test('project checks distinguish import metadata from human claims on an integra
   if (exported.status !== 'preview' || !exported.previewFiles) throw Error();
   const files = { ...exported.previewFiles };
   const path = Object.keys(files).find(key => key !== 'index.md')!;
-  files[path] = files[path]!.replace('# Imported compiled Wiki source', 'Preface from reviewer\n\n# Edited summary');
+  files[path] = files[path]!.replace('# Imported compiled Wiki source', 'Preface from reviewer\n\n# Edited summary')
+    .replace('Edited summary\n\n' + importedWikiCaution, 'Edited summary\n\n这是来自外部资料库的副本。');
+  assert.match(files[path]!, /这是来自外部资料库的副本/);
   const uploaded = await v.wikiBundle({ action: 'return', files });
   if (uploaded.status !== 'preview') throw Error();
   const reviewed = await v.wikiBundle({ action: 'return', files, approval: uploaded.approval });
   if (reviewed.status !== 'proposed') throw Error();
-  const edited = await v.projectCheck({ suite, plan: reviewed.plan });
+  const translated = { ...suite, cases: [
+    { ...item, id: 'origin', required: [{ text: '来自外部资料库' }], forbidden: [origin] },
+    { ...item, id: 'not-claim', required: [{ text: origin }] },
+    { ...item, id: 'visible', forbidden: ['来自外部资料库'] },
+  ] };
+  const edited = await v.projectCheck({ suite: translated, plan: reviewed.plan });
   assert.deepEqual(edited.rows.map(row => row.proposed), ['pass', 'missing', 'forbidden']);
+  await v.wikiApply(reviewed.plan);
+  assert.deepEqual((await v.projectCheck({ suite: translated })).rows.map(row => row.current), ['pass', 'missing', 'forbidden']);
 });

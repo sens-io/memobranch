@@ -59,7 +59,7 @@ import { builtinWikiRuleId, wikiPlanSchema } from './wiki-schema.js';
 import { assertMergeTime, mergeOptionsSchema, type WikiMergeOptions } from './wiki-merge.js';
 import { assertWikiIntegrationTime, wikiIntegrationOptionsSchema, type WikiIntegrationOptions } from './wiki-integration.js';
 import { reviewDiff } from './review-diff.js';
-import { assertWikiImportTime, isWikiImportUri, readWikiImportArtifact, wikiImportRestrictions } from './wiki-import-artifact.js';
+import { assertWikiImportTime, importedWikiCaution, isWikiImportUri, readWikiImportArtifact, wikiImportRestrictions } from './wiki-import-artifact.js';
 
 export interface MemoryVaultOptions {
   project?: GitProject;
@@ -1614,6 +1614,7 @@ export class MemoryVault {
       } else if (this.project) limited = records.splice(Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
       if (checked?.history.size) for (const item of records) item.record = recordOf(item.document, checked.history);
       candidates?.push(...records.map(({ record, document }) => ({ ...record,
+        imported: document.meta.type === 'wiki-page' && document.meta.pageType === 'source' && document.meta.summary === importedWikiCaution,
         kind: document.meta.type === 'memory' ? 'memory' as const : document.meta.pageType })));
       const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project,history:checked?.history };
       // Automatic clients add a warning only when this same snapshot has drift.
