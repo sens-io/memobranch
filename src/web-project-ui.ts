@@ -34,9 +34,17 @@ async function projectView(){
    const actions=el('div','actions');actions.append(button('查看记录',()=>openDocument(item.id,()=>navigate('projectView'))));
    for(const ref of item.sources)actions.append(button(ref.id+' · '+names[ref.status]+(ref.match==='paragraph'?' · 段落':''),()=>openDocument(ref.id)));
    row.append(actions);
+   if(item.either)row.append(el('p','muted','已核准两个文件版本。只有与当前提交一致的来源才是本次引用。重新保存下方审核会替换此选择。'));
+   if(can('review')&&item.reviewable&&item.alternate){
+    const {from,to}=item.alternate;
+    const choice=el('div','actions');
+    choice.append(button('查看原版 · '+from,()=>openDocument(from)),button('查看当前版 · '+to,()=>openDocument(to)),
+     actionButton('确认两个版本通用','project-review',{action:'both',id:item.id,revision:item.revision,commit:status.commit,from,to}));
+    row.append(el('p','muted','请核对这两个版本都支持原结论与全部条件。此操作只认可这两份完整文件。'),choice);
+   }
    if(can('review')&&item.reviewable&&item.sources.length){
     const detail=el('details');detail.append(el('summary','','审核适用范围'));
-    const fields=item.sources.map((s,i)=>['p'+i,s.id+' · 支持段落（从 1 起，留空核对全文，填 0 只保留为旧来源）','text','',undefined,true]);
+    const fields=item.sources.map((s,i)=>['p'+i,s.id+' · 支持段落（从 1 起，留空核对全文，填 0 只保留为旧来源）','text',s.status==='historical'&&item.status!=='historical'?'0':'',undefined,true]);
     fields.push(['history','只保留为历史参考','checkbox',item.status==='historical']);
     detail.append(form(fields,'保存审核',async data=>{
      if(epoch!==generation)return;

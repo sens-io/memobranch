@@ -10,7 +10,13 @@ On the Version check page (版本核对), inspect the source commit, approved re
 
 1. Sync the main checkout, approve its fact with a reference to the guide and inspect it. Change the guide on another branch. The old fact now needs review.
 2. Sync that version and propose a new fact with the same key and one Git source. **Before ordinary consolidation or global replacement**, open the pending candidate and choose the source-specific approval. This retains the earlier version. At the CLI the project review action takes a local JSON file via `--file`. The corresponding SDK method is `reviewProject`. The input contains `action` set to `approve`, `candidate` set to the pending ID, the full project `commit` read from status, and `confirm` set to true.
-3. Switch back and verify that only the matching record is returned. A later approval against a different checkout version requires fresh review. Project review currently covers public and internal documents. One review only selects a current version of the same Git source. Existing ordinary approvals keep their global semantics.
+3. Switch back and verify that only the matching record is returned. A later approval against a different checkout version requires fresh review. Project review currently covers public and internal documents. Each candidate approval selects the current version of the same Git source. Existing ordinary approvals keep their global semantics.
+
+## Approve one conclusion for two versions
+
+When an unchanged fact or a Wiki page still applies after a document change, sync the second version, then open **版本核对**. Read both sources and the complete record including its conditions. Choose **确认两个版本通用** only if both texts support the same conclusion. The page retains its identity and both evidence links. Only the evidence that matches the current file satisfies a citation check. A third text needs review. To narrow the decision again, select the matching source in the regular review and set the other to 0, or save as historical.
+
+For the CLI and SDK, a changed item in project status offers `alternate` with `from` and `to` evidence IDs when the same bound Git document was synced with the same scope and sensitivity. Reviewers pass those IDs, the item `id` and `revision`, status `commit`, `action` set to `both` and `confirm` set to true. This operation requires one unambiguous previous source version and no competing current fact for the key. It compares full imported texts after normal trimming. Other supporting pages remain subject to their own checks. An edited or newly derived claim cannot inherit the original two-version approval.
 
 ## Review a specific reference
 

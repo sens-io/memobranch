@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
@@ -34,7 +34,7 @@ export const gitCommit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const relativeFile = z.string().min(1).max(1000).refine(s => !/[\\\u0000-\u001f\u007f]/.test(s) &&
   s.split('/').every(part => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git'));
 export const projectReviewSchema = z.object({
-  projectId: z.string().regex(/^[a-f0-9]{64}$/), commit: gitCommit, historical: z.boolean(),
+  projectId: z.string().regex(/^[a-f0-9]{64}$/), commit: gitCommit, historical: z.boolean(), either: z.literal(true).optional(),
   sources: z.array(z.object({ id: z.string().regex(/^ev-[a-f0-9]{12,64}$/),
     paragraph: z.number().int().positive().optional() }).strict()).min(1).max(100)
 }).strict();
@@ -159,6 +159,14 @@ export async function checkReferences(record: Reference, evidence: Map<string, E
       git.some(s => !git.some(active => selected.has(active.meta.id) && active.meta.sourceUri === s.meta.sourceUri)))) {
     return unknown;
   }
+  if (review?.either) {
+    const pair = git.filter(source => selected.has(source.meta.id));
+    const uri = pair[0]?.meta.sourceUri;
+    if (review.historical || pair.length !== 2 || selected.size !== 2 || review.sources.some(s => s.paragraph) ||
+        !uri?.endsWith(project.tag) || pair.some(s => s.meta.sourceUri !== uri ||
+          s.meta.scope !== pair[0]!.meta.scope || s.meta.sensitivity !== pair[0]!.meta.sensitivity) ||
+        sourceBody(pair[0]!) === sourceBody(pair[1]!)) return unknown;
+  }
   if (review?.historical) return { ...result, status: 'historical', sources: git.map(s => ({ id: s.meta.id, status: 'historical' as const })) };
   for (const source of git) {
     const id = source.meta.id;
@@ -172,6 +180,12 @@ export async function checkReferences(record: Reference, evidence: Map<string, E
     const status = current === undefined ? 'unverified' : current === null ? 'missing' : match ? 'current' : 'changed';
     result.sources.push({ id, status, ...(match ? { match } : {}) });
     if (status !== 'current') result.status = status;
+  }
+  // A second reviewed version is a choice of whole texts for the same
+  // file, never an alternative to an unrelated source or a dependency.
+  if (review?.either && result.sources.some(s => s.match === 'file')) {
+    result.status = 'current';
+    for (const source of result.sources) if (source.status === 'changed') source.status = 'historical';
   }
   return result;
 }
@@ -216,7 +230,29 @@ export async function projectChecks(input: GitProject | undefined, pages: Projec
     else if (result.status === 'current') result.status = 'unverified';
   }
   const report: ProjectReport = { commit: selected?.commit ?? null, mode: input?.mode ?? 'enforce', basis: 'committed-only', checks };
-  return { blocked, report, project: selected };
+  const history = new Map<string, Set<string>>();
+  const paths = new Map([...evidence].map(([path, e]) => [e.meta.id, path]));
+  for (const decision of checks) if (decision.status === 'current') {
+    const archived = decision.sources.flatMap(s => s.status === 'historical' ? paths.get(s.id) ?? [] : []);
+    if (archived.length) history.set(decision.id, new Set(archived));
+  }
+  return { blocked, report, project: selected, history };
+}
+
+/** Canonical documents retain their full lineage. Project-bound readers
+ * show current citations, without rewriting an author's text or examples. */
+export function readingSources(doc: ProjectPage, history?: Map<string, Set<string>>) {
+  const archived = history?.get(doc.meta.id);
+  if (!archived) return { body: doc.body, evidence: [...doc.meta.evidence] };
+  const evidence = doc.meta.evidence.filter(path => !archived.has(path));
+  const ordinary = doc.meta.type === 'memory' || doc.meta.key.startsWith('legacy:');
+  const marker = ordinary ? '\n\n## Evidence\n\n' : '\n\n<!-- MEMOBRANCH_WIKI_LINKS -->\n\n## Source evidence\n\n';
+  const at = doc.body.lastIndexOf(marker);
+  if (at < 0) return { body: doc.body, evidence };
+  const lines = new Set([...archived].map(path => '- [' + posix.basename(path, ordinary ? '' : '.md') + '](' +
+    posix.relative(posix.dirname(doc.path), path) + ')'));
+  const body = doc.body.slice(0, at) + doc.body.slice(at).split('\n').filter(line => !lines.has(line)).join('\n');
+  return { body, evidence };
 }
 
 /** Recall records are encoded as one JSON object each, separated by blank lines. */
@@ -238,6 +274,8 @@ export function projectNotice(report?: ProjectReport) {
 }
 
 export const projectAction = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('both'), id: z.string().min(1).max(100), revision: z.number().int().positive(),
+    commit: gitCommit, from: z.string().regex(/^ev-[a-f0-9]{12}$/), to: z.string().regex(/^ev-[a-f0-9]{12}$/), confirm: z.literal(true) }).strict(),
   z.object({ action: z.literal('approve'), candidate: z.string().min(1).max(100), commit: gitCommit, confirm: z.literal(true) }).strict(),
   z.object({ action: z.literal('review'), id: z.string().min(1).max(100), revision: z.number().int().positive(),
     commit: gitCommit, sources: projectReviewSchema.shape.sources, historical: z.boolean().default(false), confirm: z.literal(true) }).strict()

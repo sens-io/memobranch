@@ -11,6 +11,10 @@ A bound reader SHALL distinguish current Git evidence from changed, missing or u
 - **WHEN** a user explicitly binds a linked checkout or approves another version
 - **THEN** identical documents are reusable, unrelated repositories remain distinct, and a stale approval is rejected
 
+#### Scenario: One conclusion reviewed against two versions of a file
+- **WHEN** a reviewer verifies one unchanged fact or Wiki page against a second imported version of the same bound file
+- **THEN** either reviewed text can support the record, only the matching evidence counts as current, and a third text, an edited claim or a changed approval basis does not inherit permission for both
+
 ### Requirement: Private task continuation
 A handoff SHALL identify the receiving actor and project, distinguish observed from reported work, expire and convey no execution authority.
 

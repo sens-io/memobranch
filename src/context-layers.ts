@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AgentMemoryError } from './errors.js';
 import { factEffectiveAt, factValidityConditions, factValidityFields } from './effective-time.js';
-import type { ProjectPage, ProjectReport, ProjectSnapshot } from './git-project.js';
+import { readingSources, type ProjectPage, type ProjectReport, type ProjectSnapshot } from './git-project.js';
 import type { ContextBlock, ContextBudgetOptions, ContextBudgetReport } from './context-budget.js';
 import { sha256 } from './utils.js';
 import { stableWikiJson } from './wiki-proof.js';
@@ -44,17 +44,16 @@ export function activeNow(doc: ProjectPage) {
     (m.type !== 'memory' || factEffectiveAt(m))
   );
 }
-export function recordOf(doc: ProjectPage) {
+export function recordOf(doc: ProjectPage, history?: Map<string, Set<string>>) {
   const m = doc.meta;
   return {
     key: m.key,
     id: m.id,
     path: doc.path,
     revision: m.revision,
-    body: doc.body,
+    ...readingSources(doc, history),
     conditions: [...m.conditions, ...(m.type === 'memory' ? factValidityConditions(m) : [])],
     uncertainty: m.type === 'memory' ? [] : [...m.uncertainty],
-    evidence: [...m.evidence],
     ...(m.expiresAt ? { expiresAt: m.expiresAt } : {}),
     ...(m.type === 'memory' ? factValidityFields(m) : {}),
   };
@@ -65,6 +64,7 @@ interface Binding {
   tenantId: string;
   actor: string;
   project?: ProjectSnapshot | undefined;
+  history?: Map<string, Set<string>> | undefined;
 }
 // This is a content locator, never a grant. Expansion obtains the authorized
 // document from a fresh read and repeats approval, project and lifecycle checks.
@@ -83,7 +83,7 @@ export function contextBlock(
   binding: Binding,
   detail: ContextBudgetOptions['detail']
 ): ContextBlock {
-  const record = recordOf(doc),
+  const record = recordOf(doc, binding.history),
     m = doc.meta;
   const block = { id: m.id, section, text: JSON.stringify(record) };
   if (!detail || detail === 'full') return block;
