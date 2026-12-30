@@ -274,4 +274,15 @@ test('project checks distinguish import metadata from human claims on an integra
   assert.deepEqual(preview.rows.map(row => row.proposed), ['pass', 'missing', 'forbidden']);
   await v.wikiApply(plan);
   assert.deepEqual((await v.projectCheck({ suite })).rows.map(row => row.current), ['pass', 'missing', 'forbidden']);
+  const exported = await v.wikiBundle({ action: 'export', keys: ['source:' + data.copied.evidenceId] });
+  if (exported.status !== 'preview' || !exported.previewFiles) throw Error();
+  const files = { ...exported.previewFiles };
+  const path = Object.keys(files).find(key => key !== 'index.md')!;
+  files[path] = files[path]!.replace('# Imported compiled Wiki source', 'Preface from reviewer\n\n# Edited summary');
+  const uploaded = await v.wikiBundle({ action: 'return', files });
+  if (uploaded.status !== 'preview') throw Error();
+  const reviewed = await v.wikiBundle({ action: 'return', files, approval: uploaded.approval });
+  if (reviewed.status !== 'proposed') throw Error();
+  const edited = await v.projectCheck({ suite, plan: reviewed.plan });
+  assert.deepEqual(edited.rows.map(row => row.proposed), ['pass', 'missing', 'forbidden']);
 });

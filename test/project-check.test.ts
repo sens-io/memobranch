@@ -274,3 +274,59 @@ test('project checks keep answer edits after machine-written archive details thr
   await vault.wikiApply(reviewed.plan);
   assert.deepEqual((await vault.projectCheck(data)).rows.map(row=>row.current),['forbidden','pass','pass']);
 });
+
+test('conditions containing Markdown headings never become a required claim',async t=>{
+  const {vault:v,capture}=await projectFixture(t);
+  const fact=await v.propose({key:'Atlas port',kind:'fact',statement:'Atlas 4100',scope:'project',sensitivity:'internal',
+    confidence:1,explicit:true,tags:[],conditions:['旧端口 4200\n\n## Applies when\n\n仅限旧环境']},[(await capture()).path]);
+  await v.approve(fact.id);
+  const result=await v.projectCheck(request([{...check,required:[{text:'4200'}],forbidden:[]}, {...check,id:'prohibited'}]));
+  assert.deepEqual(result.rows.map(r=>r.current),['missing','forbidden']);
+});
+
+test('Markdown notes, examples and regenerated fences keep separate questions, claims and machine fields',async t=>{
+  const {vault:v,capture,llm}=await projectFixture(t);
+  const evidence=String((await capture()).meta.id);
+  await v.wikiIngest({evidenceIds:[evidence],apply:true});
+  const original=llm.wiki;
+  const example='wp-'+'0'.repeat(24)+' revision 1';
+  llm.wiki=async <T>(op:Parameters<typeof original>[0],arg:object)=>{
+    const reply=await original<any>(op,arg);
+    if(op==='query')reply.answer='Atlas 4100\n\n## Cited revisions\n\n- '+example;
+    return reply as T;
+  };
+  const answer=await v.wikiQuery('AtlasProbe 4200?');
+  const {plan}=await v.wikiFile(answer,{title:'UniqueProbe',apply:true});
+  const query='UniqueProbe';
+  const data=request([
+    {id:'shown',query,required:[{text:'4100'}],forbidden:[answer.generation.at,answer.citations[0]!.id]},
+    {id:'question',query,required:[{text:'4200'}]},
+    {id:'example',query,required:[{text:example}]},
+    {id:'prelude',query,required:[{text:'Human preface'}]},
+    {id:'stamp',query,required:[{text:answer.generation.at}]},
+    {id:'prohibited',query,required:[{text:'4100'}],forbidden:['4200']},
+  ]);
+  const expected=['pass','missing','pass','missing','missing','forbidden'];
+  const checks=async()=> (await v.projectCheck(data)).rows.map(r=>r.current);
+  assert.deepEqual(await checks(),expected);
+  async function update(transform:(body:string)=>string,results:string[]) {
+    const exported=await v.wikiBundle({action:'export',keys:[plan.query!.key]});
+    if(exported.status!=='preview'||!exported.previewFiles) throw Error();
+    const files={...exported.previewFiles};
+    const path=Object.keys(files).find(key=>key!=='index.md')!;
+    files[path]=transform(files[path]!);
+    const uploaded=await v.wikiBundle({action:'return',files});
+    if(uploaded.status!=='preview') throw Error();
+    const review=await v.wikiBundle({action:'return',files,approval:uploaded.approval});
+    if(review.status!=='proposed') throw Error();
+    const simulated=await v.projectCheck({...data,plan:review.plan});
+    assert.deepEqual(simulated.rows.map(r=>r.proposed),results);
+    await v.wikiApply(review.plan);
+    assert.deepEqual(await checks(),results);
+  }
+  await update(file=>file.replace('# UniqueProbe','Human preface\n\n# UniqueProbe')
+    .replace('```\n'+JSON.stringify(answer.generation),'```json\n'+JSON.stringify(answer.generation,null,2)),
+    ['pass','missing','pass','pass','missing','forbidden']);
+  await update(file=>file.replace('Human preface\n\n','').replace(/## Generated analysis[\s\S]+?(?=<!-- MemoBranch: retained context -->)/,
+    '## Answer\n\nAtlas 4100\n\n'),['pass','missing','missing','missing','missing','forbidden']);
+});

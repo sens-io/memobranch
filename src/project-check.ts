@@ -1,3 +1,4 @@
+import { Parser, type Node } from 'commonmark';
 import { z } from 'zod';
 import { AgentMemoryError } from './errors.js';
 import { gitCommit, openProject, projectError } from './git-project.js';
@@ -41,51 +42,79 @@ function invalid(): never { throw new AgentMemoryError('VALIDATION_FAILED', 'Inv
 const norm = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
 export type CheckCandidates = Array<RecallResult['wikiPages'][number] & { kind: WikiPageType | 'memory' }>;
 
-// Only remove a recognized machine block. An edited page can have real
-// content between the blocks or after the last one, including on a return.
-function withoutMetadata(text: string, heading: string, schema: z.ZodType) {
-  const marker = '\n\n## ' + heading + '\n\n';
-  const start = text.lastIndexOf(marker);
-  if (start < 0) return text;
-  const match = /^(`{3,})\n([^\n]+)\n\1(?=\n|$)/.exec(text.slice(start + marker.length));
-  if (!match) return text;
-  try {
-    if (!schema.safeParse(JSON.parse(match[2]!)).success) return text;
-  } catch { return text; }
-  return text.slice(0, start) + '\n\n' + text.slice(start + marker.length + match[0].length);
-}
-
 const retainedRevisions = z.array(z.object({ key: z.string().min(1).max(200),
   revision: z.number().int().positive() }).strict()).min(1).max(50);
-const analysisHeader = '\n\n## Generated analysis\n\nGenerated analysis; not independent raw evidence.\n\n';
-const revisions = /\n\n## Cited revisions\n\n(?:- (?:mem-[a-f0-9]{12,64}|wp-[a-f0-9]{24}) revision [1-9]\d*(?:\n|$))+/;
+const revisionLine = /^[-*+] (?:mem-[a-f0-9]{12,64}|wp-[a-f0-9]{24}) revision [1-9]\d*$/;
+const disclaimer = 'Generated analysis; not independent raw evidence.';
+
+// Returned Markdown may include a preface, examples, hand-written answers
+// and reformatted JSON. Inspect top-level blocks and retain the original
+// lines so the comparison uses the same text as recall.
+function wikiClaims(visible: string, source: boolean) {
+  const lines = visible.split('\n'), body = [...lines];
+  const masked = [...lines];
+  const headers = new Map<string, Node[]>();
+  for (let node = new Parser().parse(visible).firstChild; node; node = node.next) {
+    if (node.type !== 'heading' || node.level !== 2 || node.firstChild?.type !== 'text' || node.firstChild.next) continue;
+    const label = node.firstChild.literal!;
+    if (!headers.has(label)) headers.set(label, []);
+    headers.get(label)!.push(node);
+  }
+  const hide = (start: Node, end: Node, generated: boolean) => {
+    const first = start.sourcepos[0][0] - 1, last = end.sourcepos[1][0];
+    body.fill('', first, last);
+    if (generated) masked.fill('', first, last);
+  };
+  function metadata(label: string, schema: z.ZodType, generated = true) {
+    for (const heading of (headers.get(label) ?? []).toReversed()) {
+      const block = heading.next;
+      if (block?.type !== 'code_block' || !block.literal) continue;
+      try {
+        if (!schema.safeParse(JSON.parse(block.literal)).success) continue;
+      } catch { continue; }
+      hide(heading, block, generated);
+      return heading;
+    }
+  }
+  if (source) {
+    metadata('Origin', wikiImportArtifactSchema.shape.source);
+    metadata('Retained page revisions', retainedRevisions);
+  } else {
+    const question = headers.get('Question')?.find(node => node.next?.type === 'code_block');
+    if (question) {
+      if (question.prev?.type === 'heading' && question.prev.level === 1) hide(question.prev, question.prev, false);
+      hide(question, question.next!, false);
+      const analysis = question.next!.next;
+      if (analysis && headers.get('Generated analysis')?.includes(analysis) && analysis.next?.type === 'paragraph' &&
+          analysis.next.firstChild?.literal === disclaimer && !analysis.next.firstChild.next) hide(analysis, analysis.next, false);
+    }
+    const generation = metadata('Generation', wikiQueryResultSchema.shape.generation);
+    const uncertainty = metadata('Uncertainty', wikiQueryResultSchema.shape.uncertainty, false);
+    const cited = (headers.get('Cited revisions') ?? []).findLast(node => node.next?.type === 'list' &&
+      (!generation || generation.sourcepos[0][0] < node.sourcepos[0][0]) &&
+      (!uncertainty || node.sourcepos[0][0] < uncertainty.sourcepos[0][0]));
+    if (cited) {
+      for (let row = cited.next!.firstChild; row; row = row.next) {
+        const i = row.sourcepos[0][0] - 1;
+        if (!revisionLine.test(lines[i]!.trim())) continue;
+        hide(cited, cited, true);
+        body[i] = masked[i] = '';
+      }
+    }
+  }
+  return { visible: masked.join('\n'), body: body.join('\n') };
+}
 
 function claimText(page: CheckCandidates[number]) {
   if (page.kind === 'memory') {
     const footer = page.body.lastIndexOf('\n\n## Evidence\n\n');
     const visible = footer < 0 ? page.body : page.body.slice(0, footer);
-    const conditions = visible.lastIndexOf('\n\n## Applies when\n\n');
-    const body = (conditions < 0 ? visible : visible.slice(0, conditions)).replace(/^# [^\n]*\n\n/, '');
+    const body = visible.replace(/^# [^\n]*\n\n/, '').split('\n\n## Applies when\n\n')[0]!;
     return { visible, body };
   }
-  let visible = page.body.split(generatedLinksMarker)[0]!;
-  if (page.kind === 'source' && visible.startsWith('# Imported compiled Wiki source\n\n' + importedWikiCaution)) {
-    visible = withoutMetadata(visible, 'Origin', wikiImportArtifactSchema.shape.source);
-    visible = withoutMetadata(visible, 'Retained page revisions', retainedRevisions);
-  }
-  if (page.kind === 'query' || page.kind === 'comparison') {
-    const question = /^# [^\n]+\n\n## Question\n\n(`{3,})\n/.exec(visible);
-    if (question) {
-      const prefix = '\n' + question[1] + analysisHeader;
-      const start = visible.indexOf(prefix, question[0].length);
-      if (start < 0) return { visible, body: '' };
-      const split = start + prefix.length;
-      const answer = withoutMetadata(visible.slice(split), 'Generation', wikiQueryResultSchema.shape.generation)
-        .replace(revisions, '\n\n');
-      return { visible: visible.slice(0, split) + answer,
-        body: withoutMetadata(answer, 'Uncertainty', wikiQueryResultSchema.shape.uncertainty) };
-    }
-  }
+  const visible = page.body.split(generatedLinksMarker)[0]!;
+  if (page.kind === 'source' && visible.includes(importedWikiCaution)) return wikiClaims(visible, true);
+  if (page.kind === 'query' || page.kind === 'comparison') return wikiClaims(visible, false);
   return { visible, body: visible };
 }
 
