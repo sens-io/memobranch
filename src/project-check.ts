@@ -90,8 +90,8 @@ function wikiClaims(visible: string, source: boolean) {
     metadata('Origin', wikiImportArtifactSchema.shape.source);
     metadata('Retained page revisions', retainedRevisions);
   } else {
-    const question = headers.get('question')?.[0];
-    if (question?.next && question.next.type !== 'heading') {
+    for (const question of headers.get('question') ?? []) {
+      if (!question.next || question.next.type === 'heading') continue;
       if (question.prev?.type === 'heading' && question.prev.level === 1) hide(question.prev, question.prev, false);
       let last = question.next;
       if (last.type !== 'code_block') {

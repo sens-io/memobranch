@@ -272,7 +272,14 @@ test('project checks distinguish import metadata from human claims on an integra
   ] };
   const preview = await v.projectCheck({ suite, plan });
   assert.deepEqual(preview.rows.map(row => row.proposed), ['pass', 'missing', 'forbidden']);
-  await v.wikiApply(plan);
+  const applied = await v.wikiApply(plan);
+  assert.deepEqual((await v.projectCheck({ suite })).rows.map(row => row.current), ['pass', 'missing', 'forbidden']);
+  const original = plan.pages.find(p => p.pageType === 'source')!;
+  const merged = await v.wikiMergePrepare({ fromCommit: applied.commit!, pageKey: original.key,
+    expectedRevision: 1, body: original.body, summary: '外部资料副本' });
+  const changed = await v.projectCheck({ suite, plan: merged.plan });
+  assert.deepEqual(changed.rows.map(row => row.proposed), ['pass', 'missing', 'forbidden']);
+  await v.wikiApply(merged.plan);
   assert.deepEqual((await v.projectCheck({ suite })).rows.map(row => row.current), ['pass', 'missing', 'forbidden']);
   const exported = await v.wikiBundle({ action: 'export', keys: ['source:' + data.copied.evidenceId] });
   if (exported.status !== 'preview' || !exported.previewFiles) throw Error();

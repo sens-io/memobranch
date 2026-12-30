@@ -331,6 +331,9 @@ test('Markdown notes, examples and regenerated fences keep separate questions, c
   await update(file=>file.replace('```\nAtlasProbe 4200?\n```','AtlasProbe 4200?')
     .replace('Human preface\n\n','').replace(/## Generated analysis[\s\S]+?(?=<!-- MemoBranch: retained context -->)/,
     '## Answer\n\nAtlas 4100\n\n'),['pass','missing','missing','missing','missing','forbidden']);
+  await update(file=>file.replace('## Question\n\nAtlasProbe 4200?','## Question\n\nAtlasProbe?')
+    .replace('## Answer\n\nAtlas 4100','## Answer\n\nAtlas 4100\n\n## Question\n\nWas 4200 used?\n\n## Answer\n\nNo.'),
+    ['pass','missing','missing','missing','missing','forbidden']);
 });
 
 test('a bare CR in a question and an unfinished example cannot shift archive metadata into the answer',async t=>{

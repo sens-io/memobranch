@@ -55,11 +55,11 @@ import { ExperienceEngine, type ExperienceTraceInput, type ExperiencePrepareOpti
 import { AvailabilityEngine, type AvailabilityObserveOptions, type AvailabilityAtOptions, type AvailabilitySnapshot } from './knowledge-availability.js';
 import type { WikiPageMeta } from './wiki-types.js';
 import { assertSnapshotPath, snapshotOptions, snapshotReader, type WikiSnapshot, type WikiSnapshotOptions, type WikiDatedSnapshotOptions, type WikiSnapshotSupport } from './wiki-snapshot.js';
-import { builtinWikiRuleId, wikiPlanSchema } from './wiki-schema.js';
+import { builtinWikiRuleId, sourcePageEvidence, wikiPlanSchema } from './wiki-schema.js';
 import { assertMergeTime, mergeOptionsSchema, type WikiMergeOptions } from './wiki-merge.js';
 import { assertWikiIntegrationTime, wikiIntegrationOptionsSchema, type WikiIntegrationOptions } from './wiki-integration.js';
 import { reviewDiff } from './review-diff.js';
-import { assertWikiImportTime, importedWikiCaution, isWikiImportUri, readWikiImportArtifact, wikiImportRestrictions } from './wiki-import-artifact.js';
+import { assertWikiImportTime, isWikiImportUri, readWikiImportArtifact, wikiImportRestrictions } from './wiki-import-artifact.js';
 
 export interface MemoryVaultOptions {
   project?: GitProject;
@@ -633,7 +633,7 @@ export class MemoryVault {
     const project = strict && this.project ? { ...this.project, mode:'enforce' as const } : this.project;
     const result = await projectChecks(project, checked, evidence);
     result.report.checks = result.report.checks.filter(c => targets.has(c.id));
-    return result;
+    return { ...result, evidence };
   }
 
   async handoff(input: unknown) {
@@ -1613,9 +1613,15 @@ export class MemoryVault {
         limited = records.splice(Math.min(limit, config.limits.maxResults));
       } else if (this.project) limited = records.splice(Math.min(config.limits.maxResults, Math.max(1, options.limit ?? 8)));
       if (checked?.history.size) for (const item of records) item.record = recordOf(item.document, checked.history);
-      candidates?.push(...records.map(({ record, document }) => ({ ...record,
-        imported: document.meta.type === 'wiki-page' && document.meta.pageType === 'source' && document.meta.summary === importedWikiCaution,
-        kind: document.meta.type === 'memory' ? 'memory' as const : document.meta.pageType })));
+      if (candidates) for (const { record, document } of records) {
+        const kind = document.meta.type === 'memory' ? 'memory' : document.meta.pageType;
+        const id = kind === 'source' && sourcePageEvidence(record.key);
+        const imported = !!id && record.evidence.some(path => {
+          const source = checked?.evidence.get(path);
+          return source?.meta.id === id && isWikiImportUri(source.meta.sourceUri);
+        });
+        candidates.push({ ...record, imported, kind });
+      }
       const binding = { vaultId:config.vaultId,tenantId:config.tenantId,actor:this.principal.id,project:checked?.project,history:checked?.history };
       // Automatic clients add a warning only when this same snapshot has drift.
       const reserved = options.projectWarningCharacters ?? 0;
