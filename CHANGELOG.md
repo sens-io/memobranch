@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0
+
+### Keep project memory current
+
+- [Check Git evidence](docs/project-memory.md) when a branch or linked worktree changes. Review a claim against two versions of a file and cite the version that matches the active checkout.
+- [Hand off a task](docs/handoff.md) to another agent. The recipient can see what changed since the handoff and which steps still need verification.
+- [Test project memory](docs/project-checks.md) against required claims, forbidden text and citations. Compare a pending Wiki edit with the approved answers before applying it.
+- [Review affected knowledge](docs/project-inbox.md) by source change. Subscribe to recurring questions, inspect dependencies and prepare updates immediately or through a background job.
+- [Choose how much context to read](docs/context-layers.md). Expand a short reference after checking current access and evidence. Use the offline demo to check the local MCP client.
+- [Verify a procedure](docs/validated-experience.md#attach-a-code-review) against reviewed code and test results. [Exchange linked Wiki pages](docs/wiki-bundle.md) as Markdown and review returned edits before approving them.
+
+### Upgrade notes
+
+- Existing vaults need no migration. Project checks use committed documents from a checkout selected with `AMEM_PROJECT_ROOT`. Private handoffs, subscriptions and queued work use the existing `AMEM_MASTER_KEY`.
+- Full context remains the default. Exported Markdown is plaintext. Withdrawing access cannot remove a copy that a reader has saved.
+
 ## 1.1.1
 
 - Add MCP Registry metadata and a stdio launcher via the `mcp` subcommand. Existing standalone MCP binaries remain available.

@@ -33,7 +33,7 @@ MemoBranch 把长期记忆保存在本地 Markdown Wiki 中，用 Git 记录变�
 安装 Node.js 20+ 和 Git 后，用一条命令启动临时资料库。首次运行会从 npm 下载演示包，无需模型密钥。
 
 ```bash
-npx --yes memobranch@1.1.1 demo
+npx --yes memobranch@1.2.0 demo
 ```
 
 1. 打开终端显示的本机地址，输入同一终端中的令牌。
@@ -58,7 +58,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-如需固定版本，可使用 `npm install -g memobranch@1.1.1`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
+如需固定版本，可使用 `npm install -g memobranch@1.2.0`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
 
 #### 从源码安装（开发用途）
 
@@ -414,7 +414,7 @@ Git 命令默认最多运行 30 秒，可通过 `AMEM_GIT_TIMEOUT_MS` 调整（`
 > 自 npm `1.1.0` 起提供。安装或升级后即可启动：
 
 ```bash
-npm install -g memobranch@1.1.1
+npm install -g memobranch@1.2.0
 memobranch web --root /absolute/path/to/memory-vault --port 0
 ```
 
