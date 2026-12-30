@@ -33,6 +33,7 @@ export type { WikiJobInput, WikiJobRunOptions, WikiJobStatus } from './wiki-jobs
 export type { WikiSnapshot, WikiSnapshotOptions, WikiDatedSnapshotOptions } from './wiki-snapshot.js';
 export type { WikiMergeOptions, WikiMergeOrigin } from './wiki-merge.js';
 export type { WikiIntegrationOptions, WikiIntegrationOrigin } from './wiki-integration.js';
+export type { ExperienceReview } from './experience-review.js';
 export type { FailureLessonInput, ExperienceTraceInput, ExperiencePrepareOptions, ExperiencePlan, ExperienceSuite, ExperienceRunner, ExperienceSelection, ExperienceValidation } from './experience.js';
 export type { AvailabilityObserveOptions, AvailabilityAtOptions } from './knowledge-availability.js';
 export { SharedWikiReader } from './shared-wiki.js';

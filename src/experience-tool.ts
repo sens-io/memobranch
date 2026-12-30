@@ -9,6 +9,8 @@ export const experiencePrepareToolSchema = z.object({ proposal: experiencePrepar
 export const experienceExportToolSchema = z.object({ validationId: z.string().regex(/^ev-[a-f0-9]{12}$/),
   confirm: z.literal(true), includeSensitive: z.boolean().optional(), includeSecret: z.boolean().optional() }).strict();
 
+export const experienceInspectToolSchema = experienceExportToolSchema.omit({confirm:true});
+
 export function experienceToolInput<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new AgentMemoryError('VALIDATION_FAILED', 'Invalid experience tool arguments');

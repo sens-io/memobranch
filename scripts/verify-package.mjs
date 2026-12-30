@@ -29,6 +29,7 @@ try {
     'dist/demo.js', 'dist/turn-hook.js', 'dist/adaptive-recall.js', 'dist/memory-branch.js',
     'dist/recall-debug.js', 'dist/wiki-graph.js', 'dist/source-sync.js', 'dist/note-exchange.js',
     'docs/demo.md', 'docs/images/web-overview.jpg',
+    'dist/experience-review.js',
     'dist/git-project.js', 'dist/project-check.js', 'dist/project-impact.js', 'dist/handoff.js', 'dist/context-layers.js',
     'docs/project-memory.md', 'docs/project-checks.md', 'docs/project-inbox.md', 'docs/handoff.md', 'docs/context-layers.md',
     'dist/deepseek-harness.js', 'dist/deepseek-harness.d.ts', 'cordis.patch.yml',

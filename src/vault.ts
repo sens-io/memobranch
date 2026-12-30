@@ -914,6 +914,7 @@ export class MemoryVault {
   private experienceEngine(): ExperienceEngine {
     const proof = new WikiProof(this.root);
     return new ExperienceEngine({
+      project: this.project,
       principal: this.principal,
       config: () => this.config(),
       read: action => this.settledRead(action),
@@ -963,8 +964,12 @@ export class MemoryVault {
     return this.experienceEngine().prepare(options);
   }
 
+  async experienceInspect(validationId: string, options: ExperienceSelection = {}) {
+    return this.experienceEngine().inspect(validationId, options);
+  }
+
   async experienceValidate(plan: ExperiencePlan, suite: ExperienceSuite, runner: ExperienceRunner,
-    options: ExperienceSelection & { signal?: AbortSignal; timeoutMs?: number } = {}) {
+    options: ExperienceSelection & { signal?: AbortSignal; timeoutMs?: number; previousValidationId?: string } = {}) {
     return this.experienceEngine().validate(plan, suite, runner, options);
   }
 

@@ -18,7 +18,7 @@ import { mergeOptionsSchema } from './wiki-merge.js';
 import { graphInput } from './wiki-graph.js';
 import { wikiIntegrationToolSchema, wikiSnapshotToolSchema } from './wiki-tool.js';
 import { experiencePlanSchema, experienceSuiteSchema, type ExperienceRunner } from './experience.js';
-import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema } from './experience-tool.js';
+import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema, experienceInspectToolSchema } from './experience-tool.js';
 import { availabilityAtSchema, availabilityObserveSchema } from './knowledge-availability.js';
 import { SharedWikiReader, sharedWikiSnapshotSchema } from './shared-wiki.js';
 import { SharedWikiImporter, sharedWikiImportApplySchema, sharedWikiImportPrepareSchema } from './shared-wiki-import.js';
@@ -60,6 +60,7 @@ const routes: Record<string, Route> = {
     ...(scope === undefined ? {} : { scope }), ...(sensitivity === undefined ? {} : { sensitivity }),
   })),
   'experience-prepare': route('write', experiencePrepareToolSchema, (vault, { proposal }) => vault.experiencePrepare(proposal)),
+  'experience-inspect': route('read', experienceInspectToolSchema, (vault, { validationId, ...selection }) => vault.experienceInspect(validationId, selection)),
   'experience-export': route('review', experienceExportToolSchema, (vault, { validationId, ...selection }) => vault.experienceExport(validationId, selection)),
   'experience-records': route('read', z.object({ kind: z.enum(['trace', 'validation']),
     offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(20),
@@ -205,11 +206,12 @@ export async function startWebServer(root: string, options: WebOptions = {}): Pr
     }),
     'experience-status': route('read', empty, async () => ({ evaluatorAvailable: typeof experienceRunner === 'function' })),
     'experience-validate': route('review', z.object({ plan: experiencePlanSchema, suite: experienceSuiteSchema,
+      previousValidationId: experienceInspectToolSchema.shape.validationId.optional(),
       includeSensitive: z.boolean().optional(), includeSecret: z.boolean().optional(),
       timeoutMs: z.number().int().min(100).max(120_000).optional(), ...confirmed,
-    }).strict(), (vault, { plan, suite, confirm: _confirm, timeoutMs, ...selection }) => {
+    }).strict(), (vault, { plan, suite, confirm: _confirm, timeoutMs, previousValidationId, ...selection }) => {
       if (!experienceRunner) throw new AgentMemoryError('DEPENDENCY_UNAVAILABLE', 'No trusted experience evaluator is configured');
-      return vault.experienceValidate(plan, suite, experienceRunner, { ...selection, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+      return vault.experienceValidate(plan, suite, experienceRunner, { ...selection, ...(previousValidationId && {previousValidationId}), ...(timeoutMs === undefined ? {} : { timeoutMs }) });
     }),
     'jobs-run': route('write', z.object({ id: jobId, ...confirmed }).strict(), async (vault, data) => {
       if (stopping || workers.size) throw new AgentMemoryError('LOCK_TIMEOUT', 'A Web attempt is active or stopping');

@@ -14,7 +14,7 @@ import { contextDetailSchema, expansionSchema } from './context-layers.js';
 import { projectFromEnv } from './git-project.js';
 import { MemoryVault } from './vault.js';
 import { wikiIntegrationToolSchema, wikiMergeToolSchema, wikiSnapshotToolSchema, wikiToolResult } from './wiki-tool.js';
-import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema, experienceToolResult } from './experience-tool.js';
+import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema, experienceInspectToolSchema, experienceToolResult } from './experience-tool.js';
 import { availabilityAtSchema, availabilityObserveSchema } from './knowledge-availability.js';
 import { SharedWikiReader, sharedWikiSnapshotSchema } from './shared-wiki.js';
 import { SharedWikiImporter, sharedWikiImportApplySchema, sharedWikiImportPrepareSchema } from './shared-wiki-import.js';
@@ -74,10 +74,17 @@ function createServer(): McpServer {
 
   server.registerTool('memory_experience_prepare', {
     title: 'Prepare a source-backed procedure proposal',
-    description: 'With read/write permission, prepare a signed expiring proposal from immutable experience traces. Requires conditions and limitations. Not approval, validation or an executable skill. A trusted host must evaluate independently through the library.',
+    description: 'With read/write permission, prepare a signed expiring proposal from immutable experience traces. Requires conditions and limitations. Optional review holds reviewId, rationale, merged commit, implementation paths and tests. Select failure, retry and another successful task in order. Not approval, validation or an executable skill. A trusted host must evaluate independently through the library.',
     inputSchema: experiencePrepareToolSchema,
     annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: false },
   }, async (input, ctx) => executeWiki(ctx.mcpReq.signal, async () => experienceToolResult(await vault.experiencePrepare(input.proposal))));
+
+  server.registerTool('memory_experience_inspect', {
+    title: 'Check reviewed code and validation results',
+    description: 'Inspect a stored validation under current read permission. Show expiry, required repeats and changed committed project files. Never runs code or exports a skill.',
+    inputSchema: experienceInspectToolSchema,
+    annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false },
+  }, async ({ validationId, ...options }, ctx) => executeWiki(ctx.mcpReq.signal, async () => experienceToolResult(await vault.experienceInspect(validationId, options))));
 
   server.registerTool('memory_experience_export', {
     title: 'Explicitly export host-validated skill files',

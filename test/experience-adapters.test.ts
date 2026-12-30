@@ -13,7 +13,7 @@ import { EncryptionManager } from '../src/encryption.js';
 import { experienceToolInput, experienceToolResult, experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema } from '../src/experience-tool.js';
 import type { ExperiencePlan, ExperienceSuite } from '../src/experience.js';
 
-const names = ['memory_experience_capture', 'memory_experience_export', 'memory_experience_prepare'];
+const names = ['memory_experience_capture', 'memory_experience_export', 'memory_experience_inspect', 'memory_experience_prepare'];
 const trace = (taskId: string) => ({ family: 'labels', taskId, runId: taskId, context: 'Isolated label normalization.',
   actions: ['Trim', 'Uppercase'], observedResult: 'Normalized label', outcome: 'success', limitations: ['Synthetic fixture only.'] });
 const proposal = (traceIds: string[]) => ({ traceIds, name: 'normalize-labels', description: 'Trim and uppercase isolated ASCII labels.',
@@ -97,6 +97,7 @@ for (const kind of ['MCP', 'Harness'] as const) {
       });
       assert.equal(calls, 4); assert.equal(validated.passed, true);
       const exportHead = await vault.git.run(['rev-parse', 'HEAD']);
+      assert.equal((await invoke('memory_experience_inspect', {validationId:validated.evidenceId}) as {ready:boolean}).ready,true);
       await assert.rejects(invoke('memory_experience_export', { validationId: validated.evidenceId }));
       const exported = await invoke('memory_experience_export', { validationId: validated.evidenceId, confirm: true }) as { files: Record<string, string> };
       assert.match(exported.files['SKILL.md']!, /current authorization/);
@@ -127,9 +128,9 @@ for (const kind of ['MCP', 'Harness'] as const) {
 test('Harness experience: combined grants determine registration; no evaluator tool exists', async t => {
   const { root, env } = await fixture(t);
   for (const [permissions, expected] of [
-    ['read', []], ['write', ['memory_experience_capture']], ['review', []],
-    ['read,write', ['memory_experience_capture', 'memory_experience_prepare']],
-    ['read,review', ['memory_experience_export']], ['admin', names],
+    ['read', ['memory_experience_inspect']], ['write', ['memory_experience_capture']], ['review', []],
+    ['read,write', ['memory_experience_capture', 'memory_experience_inspect', 'memory_experience_prepare']],
+    ['read,review', ['memory_experience_export','memory_experience_inspect']], ['admin', names],
   ] as const) await adapter('Harness', root, { ...env, AMEM_PERMISSIONS: permissions }, async (_invoke, listed) => {
     assert.deepEqual(listed.filter(name => name.startsWith('memory_experience_')).sort(), [...expected].sort());
   });

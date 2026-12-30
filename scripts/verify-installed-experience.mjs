@@ -100,7 +100,7 @@ try {
       AMEM_ALLOWED_SCOPES: 'user', AMEM_MAX_SENSITIVITY: 'internal' });
     const exercise = async (adapter, call, listed) => {
       assert.deepEqual(listed.filter(name => name.startsWith('memory_experience_')).sort(),
-        ['memory_experience_capture', 'memory_experience_export', 'memory_experience_prepare']);
+        ['memory_experience_capture', 'memory_experience_export', 'memory_experience_inspect', 'memory_experience_prepare']);
       const sourceBytes = await readFile(join(vault.root, first.evidencePath), 'utf8');
       const captured = await call('memory_experience_capture', { trace: trace(`installed-${adapter}`), scope: 'user' });
       assert.ok(captured.evidenceId);
@@ -110,6 +110,7 @@ try {
       assert.equal(await vault.git.run(['rev-parse', 'HEAD']), before);
       const checked = await vault.experienceValidate(prepared, suite, evaluate);
       assert.equal(checked.passed, true);
+      assert.equal((await call('memory_experience_inspect', { validationId: checked.evidenceId })).ready, true);
       const exportHead = await vault.git.run(['rev-parse', 'HEAD']);
       await assert.rejects(call('memory_experience_export', { validationId: checked.evidenceId }));
       const exported = await call('memory_experience_export', { validationId: checked.evidenceId, confirm: true });

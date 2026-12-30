@@ -78,6 +78,7 @@ amem experience export ev-0123456789ab --root ./vault --confirm
 | --- | --- | --- |
 | `memory_experience_capture` | `{trace, scope?, sensitivity?}` | 写入 |
 | `memory_experience_prepare` | `{proposal}`，包含上文提案字段 | 读取与写入 |
+| `memory_experience_inspect` | `{validationId, includeSensitive?, includeSecret?}` | 读取 |
 | `memory_experience_export` | `{validationId, confirm:true, includeSensitive?, includeSecret?}` | 读取与审阅 |
 
 记录工具只保存观察；准备工具只生成签名提案，不运行验证、不批准记忆。可信宿主
@@ -119,3 +120,13 @@ MCP 沿用“工具可见、执行时检查权限”的方式：看到工具不�
 HTTP 严格检查字段和大小，验证请求允许使用现有的 16 MiB 审核额度，其他经验请求
 仍限 1 MiB。沿用本机令牌、Host/Origin、操作与资源权限检查；没有资料库格式升级、
 云端账号、数据库变更、权限授予或必填配置变更。
+
+## 关联一次代码评审
+
+在[已绑定的项目](project-memory.md)中，给准备候选或从失败中学习的输入增加可选的 `review`。填写 `reviewId`（评审编号）、`rationale`（采纳理由）、`commit`（已合入的完整提交号）、`implementation`（实现文件相对路径数组）和 `tests`（测试文件相对路径数组）。两组文件各选 1 到 24 个，不能重复。压缩合并时填最终合入的提交。`traceIds` 依次选同一任务测试失败的记录、另一次运行通过的记录，以及至少一个其他任务的成功记录。在每条经历的 `observedResult` 里记录实际测试与结果。
+
+Git 核对提交是否在当前分支历史中，并比较选中文件的内容和执行权限。只检查已提交的版本。评审理由与测试观察由提交者说明，系统不会向托管平台查询审批，也不会运行记录里的命令。评审和测试内容会进入与候选相同分类的验证记录以及导出的明文，请按其中最敏感的内容选择分类。
+
+首次通过后，用同一份签名候选再次运行宿主验证，在 `previousValidationId` 传入首次通过的证据 ID。两轮均须通过独立于来源任务的检查。Web 自动填入首轮编号，第二次仍需人工确认。只在未关联评审时维持原来的单次验证流程。
+
+可用 `experienceInspect`、命令行 experience 的 inspect 子操作、上表中的只读工具或 Web 的“检查评审与文件变化”复查。`passed` 只说明本轮结果。`ready` 还要求签名候选在有效期内、复验完成且文件未变。导出仍需审阅权限和单独确认。相关代码或测试变更后，先重新评审并收集最新观察，再生成候选、验证两次。原有技能文件是独立副本，系统不会自动替换或撤回。

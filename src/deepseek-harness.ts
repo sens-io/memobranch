@@ -13,7 +13,7 @@ import { authorize, canAccess, principalFromEnv, type Permission, type Principal
 import { memoryKinds, scopes, sensitivities, type Scope, type Sensitivity } from './types.js';
 import { MemoryVault } from './vault.js';
 import { wikiIntegrationToolSchema, wikiMergeToolSchema, wikiSnapshotToolSchema, wikiToolInput, wikiToolResult } from './wiki-tool.js';
-import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema, experienceToolInput, experienceToolResult } from './experience-tool.js';
+import { experienceCaptureToolSchema, experiencePrepareToolSchema, experienceExportToolSchema, experienceInspectToolSchema, experienceToolInput, experienceToolResult } from './experience-tool.js';
 import { availabilityAtSchema, availabilityObserveSchema } from './knowledge-availability.js';
 import { SharedWikiReader, sharedWikiSnapshotSchema } from './shared-wiki.js';
 import { SharedWikiImporter, sharedWikiImportApplySchema, sharedWikiImportPrepareSchema } from './shared-wiki-import.js';
@@ -194,12 +194,27 @@ function registerExperienceTools(ctx: Context, vault: MemoryVault, principal: Pr
   }));
   if (granted(principal, 'read') && granted(principal, 'write')) registerTool(ctx, defineTool({
     name: 'memory_experience_prepare',
-    description: 'Prepare a signed expiring proposal with traceIds, name, description, procedure, conditions, limitations and optional confidential selection. Not approval or validation. Only trusted host library code may supply an evaluator; no runner/module path is accepted.',
+    description: 'Prepare a signed expiring proposal with traceIds, name, description, procedure, conditions, limitations and optional confidential selection. Optional review holds reviewId, rationale, merged commit, implementation and tests. Order traces by failure, passing retry and supporting success. Not approval or validation. Only trusted host library code may supply an evaluator; no runner/module path is accepted.',
     parameters: { proposal: { type: 'object', additionalProperties: true, required: true, description: 'Complete source-backed proposal input; current read/write authority still applies.' } }, output: jsonOutput,
     async execute(args, exec) {
       return runJson(vault, exec.signal, async () => {
         const input = experienceToolInput(experiencePrepareToolSchema, args);
         return experienceToolResult(await vault.experiencePrepare(input.proposal));
+      });
+    },
+  }));
+  if (granted(principal, 'read')) registerTool(ctx, defineTool({
+    name: 'memory_experience_inspect',
+    description: 'Inspect validation status, changes in committed implementation and test files, and required repeat checks. Does not run tests or export.',
+    parameters: {
+      validationId: { type: 'string', required: true, description: 'Stored validation evidence ID.' },
+      includeSensitive: { type: 'boolean', description: 'Explicitly select authorized sensitive material.' },
+      includeSecret: { type: 'boolean', description: 'Explicitly select authorized secret material.' },
+    }, output: jsonOutput,
+    async execute(args, exec) {
+      return runJson(vault, exec.signal, async () => {
+        const { validationId, ...options } = experienceToolInput(experienceInspectToolSchema, args);
+        return experienceToolResult(await vault.experienceInspect(validationId, options));
       });
     },
   }));

@@ -343,10 +343,10 @@ async function main(): Promise<void> {
     case 'experience': {
       const args = parsed;
       const action = args.positionals[0];
-      if (!['capture', 'prepare', 'learn', 'export'].includes(action ?? '')) {
-        throw new Error('Experience actions: capture, prepare, learn, export. Validation requires a trusted host callback through the library; no executable/module path is accepted.');
+      if (!['capture', 'prepare', 'learn', 'inspect', 'export'].includes(action ?? '')) {
+        throw new Error('Experience actions: capture, prepare, learn, inspect, export. Validation requires a trusted host callback through the library; no executable/module path is accepted.');
       }
-      authorize(vault.principal, action === 'export' ? 'review' : 'write');
+      authorize(vault.principal, action === 'export' ? 'review' : action === 'inspect' ? 'read' : 'write');
       await vault.config();
       const controller = new AbortController();
       const stop = () => controller.abort();
@@ -354,7 +354,9 @@ async function main(): Promise<void> {
       try {
         await withOperation(controller.signal, async () => {
           const selection = { includeSensitive: flagBoolean(args, 'include-sensitive'), includeSecret: flagBoolean(args, 'include-secret') };
-          if (action === 'export') {
+          if (action === 'inspect') {
+            print(await vault.experienceInspect(requiredPositional(args, 1, 'validation evidence ID'), selection));
+          } else if (action === 'export') {
             print(await vault.experienceExport(requiredPositional(args, 1, 'validation evidence ID'), {
               ...selection, confirm: flagBoolean(args, 'confirm'),
             }));
@@ -984,6 +986,7 @@ Usage:
   amem experience capture --file TRACE.json [--scope project] [--sensitivity internal]
   amem experience learn --file LESSON.json [--include-sensitive] [--include-secret]
   amem experience prepare --file PROPOSAL.json [--include-sensitive] [--include-secret]
+  amem experience inspect <validation-evidence-id> [--include-sensitive] [--include-secret]
   amem experience export <validation-evidence-id> --confirm [--include-sensitive] [--include-secret]
     Validation requires a trusted host library callback; export returns files as JSON, never installs or executes.
   amem memory at <ISO> [--key KEY] [--include-unknown] [--offset N] [--limit N]
