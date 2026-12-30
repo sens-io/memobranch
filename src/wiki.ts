@@ -6,7 +6,7 @@ import { AgentMemoryError } from './errors.js';
 import { evidenceDigest, modelDocument } from './evidence.js';
 import { factEffectiveAt, factValidityConditions } from './effective-time.js';
 import type { LlmClient } from './llm.js';
-import { wikiLocalLinks } from './wiki-links.js';
+import { rewriteWikiLinks, wikiLocalLinks } from './wiki-links.js';
 import { throwIfCancelled } from './operation.js';
 import { reviewDiff } from './review-diff.js';
 import { authorize, type Permission, type Principal } from './policy.js';
@@ -185,7 +185,9 @@ export class WikiEngine {
         if (state.changed.has(page.key)) aliases.set(page.key, versionKey(page.key, input.evidenceIds, state));
       }
     }
+    const destinations = new Map([...aliases].map(([from, to]) => [wikiPagePath(from), wikiPagePath(to)]));
     const drafts = response.pages.map(page => ({ ...page, key: aliases.get(page.key) ?? page.key,
+      body: destinations.size ? rewriteWikiLinks(page.body, wikiPagePath(page.key), path => destinations.get(path)) : page.body,
       links: page.links.map(key => aliases.get(key) ?? key) }));
     const plan = await this.makePlan(state, 'compile', drafts, selected, input.evidenceIds, receiptId);
     await this.prepare(state, plan, 'write');
@@ -1090,10 +1092,11 @@ export class WikiEngine {
         if (!unique([...page.meta.links, ...Object.keys(page.meta.dependencies)]).some((key) => expanded.has(key))) continue;
         // The reviewable plan explicitly includes every dependent canonical page,
         // so apply never hides additional target mutations from the approver.
+        const current = readingSources(page, state.history);
         expanded.set(page.meta.key, {
           key: page.meta.key, pageType: page.meta.pageType, title: page.meta.title, summary: page.meta.summary,
-          body: page.body.split(generatedLinksMarker)[0]!.trim(),
-          evidenceIds: readingSources(page, state.history).evidence.map((path) => required(state.documents.get(path)?.meta.id as string | undefined, 'Dependent evidence is unavailable')),
+          body: current.body.split(generatedLinksMarker)[0]!.trim(),
+          evidenceIds: current.evidence.map((path) => required(state.documents.get(path)?.meta.id as string | undefined, 'Dependent evidence is unavailable')),
           links: [...page.meta.links], status: page.meta.status === 'conflicted' ? 'conflicted' : 'active', conditions: [...page.meta.conditions], uncertainty: [...page.meta.uncertainty],
           ...(page.meta.expiresAt ? { expiresAt: page.meta.expiresAt } : {}),
         });
@@ -1189,7 +1192,7 @@ export class WikiEngine {
         // Propagating a dependency revision retains the archived analysis.
         // Never attach the old filing identity to edited questions or answers.
         ...(old?.meta.originHash && ['query','comparison'].includes(draft.pageType) &&
-          old.meta.title === draft.title && old.body.split(generatedLinksMarker)[0]!.trim() === draft.body.trim()
+          old.meta.title === draft.title && readingSources(old, state.history).body.split(generatedLinksMarker)[0]!.trim() === draft.body.trim()
           ? { originHash: old.meta.originHash } : {}),
         ...(plan.query?.key === draft.key ? { originHash: plan.query.hash } : {}),
         ...(plan.merge?.key === draft.key ? { originHash: sha256(stable(plan)) } : {}),

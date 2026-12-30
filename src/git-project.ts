@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { AgentMemoryError } from './errors.js';
 import { operationSignal, throwIfCancelled } from './operation.js';
 import { sha256 } from './utils.js';
-import { currentEvidenceLinks } from './wiki-links.js';
+import { rewriteWikiLinks } from './wiki-links.js';
 import type { EvidenceMeta, MarkdownDocument } from './types.js';
 
 export interface GitProject {
@@ -290,7 +290,7 @@ export function readingSources(doc: ProjectPage, history?: ProjectHistory) {
   const ordinary = doc.meta.type === 'memory' || doc.meta.key.startsWith('legacy:');
   const marker = ordinary ? '\n\n## Evidence\n\n' : '\n\n<!-- MEMOBRANCH_WIKI_LINKS -->\n\n## Source evidence\n\n';
   const at = doc.body.lastIndexOf(marker);
-  const text = currentEvidenceLinks(at < 0 ? doc.body : doc.body.slice(0, at), doc.path, archived);
+  const text = rewriteWikiLinks(at < 0 ? doc.body : doc.body.slice(0, at), doc.path, path => archived.get(path));
   if (at < 0) return { body: text, evidence };
   const lines = new Set([...archived.keys()].map(path => '- [' + posix.basename(path, ordinary ? '' : '.md') + '](' +
     posix.relative(posix.dirname(doc.path), path) + ')'));

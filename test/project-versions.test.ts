@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { MemoryVault, localAdminPrincipal } from '../src/index.js';
-import { currentEvidenceLinks } from '../src/wiki-links.js';
+import { rewriteWikiLinks } from '../src/wiki-links.js';
 import { wikiPageId } from '../src/wiki-schema.js';
 import { startWebServer } from '../src/web.js';
 import { projectFixture } from './project-fixture.js';
@@ -840,6 +840,20 @@ test('reading a versioned source only retargets approved same-file Markdown dest
   assert.ok(result.wikiPages[0]!.body.startsWith(updated));
   const answer = await v.wikiQuery('Atlas');
   assert.equal(answer.answer, updated);
+  const check = await v.projectCheck({
+    suite: {
+      actor: 'human',
+      name: 'Redirected link',
+      cases: [
+        { id: 'id', query: 'Atlas', required: [{ text: to }] },
+        { id: 'guide', query: 'Atlas', required: [{ text: 'guide', citations: [to] }], forbidden: [to] },
+      ],
+    },
+  });
+  assert.deepEqual(
+    check.rows.map((row) => row.current),
+    ['missing', 'pass']
+  );
   assert.deepEqual(answer.citations[0]!.evidence, [second.path]);
   assert.ok((await v.get(id)).body.startsWith(body));
   await git('switch', '-q', 'main');
@@ -854,7 +868,7 @@ test('current evidence links keep Markdown labels, suffixes, quoted examples and
     ['evidence/a.md', 'evidence/b.md'],
     ['evidence/c.md', null],
   ]);
-  const project = (text: string) => currentEvidenceLinks(text, 'wiki/pages/wp-page.md', records);
+  const project = (text: string) => rewriteWikiLinks(text, 'wiki/pages/wp-page.md', (path) => records.get(path));
   const sample = [
     '[Port](' + old + '?ref=(user)#小节 "title")',
     '![Icon](<' + old + '#port(1)>)',
@@ -873,6 +887,10 @@ test('current evidence links keep Markdown labels, suffixes, quoted examples and
   expected[3] = sample[3]!.replace('../..&#47;evidence/a.md', current);
   expected[7] = '[ambiguous](#)';
   assert.equal(project(sample.join('\n\n')), expected.join('\n\n'));
+  for (const suffix of ['&#35;port', '&#63;a=b', '&#x23;sec', '&quest;text', '&num;case', '\\#port', '\\?a=1']) {
+    const body = '[example](' + old + suffix + ')';
+    assert.equal(project(body), body.replace(old, current), suffix);
+  }
 });
 
 test('a new summary cannot silently inherit an outdated whole source from a paragraph-only page', async (t) => {
@@ -894,4 +912,86 @@ test('a new summary cannot silently inherit an outdated whole source from a para
   await assert.rejects(v.wikiIngest({ evidenceIds: [extra], apply: true }), invalid);
   assert.equal(await v.git.run(['rev-parse', 'HEAD']), revision);
   assert.match((await v.recall('Atlas')).text, /4100/);
+});
+
+test('a revised dependent answer only carries real current links into the repair plan', async (t) => {
+  const { v, from, to, llm, git, first, second, both } = await versions(t, true);
+  await git('switch', '-q', 'main');
+  const original = llm.wiki;
+  const key = 'source:' + from;
+  const link = '[guide](../../' + first.path + ')';
+  const sample = '`' + link + '`';
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], arg: object) => {
+    const r = await original<any>(op, arg);
+    if (op === 'query') r.answer = 'Atlas 4100 ' + link + ' and ' + sample;
+    if (op === 'compile')
+      r.pages.push({ ...r.pages[0], key, body: 'Atlas now on 4100', evidenceIds: [to, ...r.pages[0].evidenceIds] });
+    return r as T;
+  };
+  const saved = await v.wikiFile(await v.wikiQuery('Atlas port?'), { title: 'Answer on Atlas', apply: true });
+  const q = saved.plan.query!.key;
+  const id = wikiPageId(q);
+  await git('switch', '-q', 'second');
+  await v.reviewProject(both);
+  await v.reviewProject({ ...both, id });
+  const before = await v.get(id);
+  const { plan } = await v.wikiCorrect(key, 'Confirm Atlas port.');
+  const after = plan.pages.find((p) => p.key === q)!;
+  assert.ok(after.body.includes('[guide](../../' + second.path + ') and ' + sample));
+  assert.deepEqual(after.evidenceIds, [to]);
+  assert.deepEqual((await v.get(id)).body, before.body);
+  await v.wikiPreview(plan);
+  await v.wikiApply(plan);
+  assert.ok((await v.get(id)).body.includes(after.body));
+  assert.ok((await v.recall('Atlas')).wikiPages.some((p) => p.id === id));
+});
+
+test('system link targets cannot supply a required fact or create a forbidden port', async (t) => {
+  const { vault: v, capture, llm } = await projectFixture(t);
+  const time = t.mock.method(Date.prototype, 'toISOString', () => '2026-01-01T00:00:42.000Z');
+  const first = await capture();
+  time.mock.restore();
+  const from = String(first.meta.id),
+    url = '../../' + first.path;
+  const original = llm.wiki;
+  const body =
+    'Atlas [visible label](' +
+    url +
+    ') and ![image][note]\n\n[note]: <' +
+    url +
+    '>\n\n`[show](../../evidence/8080.md)`';
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], arg: object) => {
+    const r = await original<any>(op, arg);
+    if (op === 'compile') r.pages[0].body = body;
+    return r as T;
+  };
+  const { plan } = await v.wikiIngest({ evidenceIds: [from] });
+  const request = {
+    suite: {
+      actor: 'human',
+      name: 'Reference destinations',
+      cases: [
+        {
+          id: 'visible',
+          query: 'Atlas',
+          required: [{ text: 'visible label', citations: [from] }],
+          forbidden: ['4200', from],
+        },
+        { id: 'timestamp', query: 'Atlas', required: [{ text: '4200' }] },
+        { id: 'id', query: 'Atlas', required: [{ text: from }] },
+        { id: 'code', query: 'Atlas', required: [{ text: '8080' }] },
+        { id: 'image', query: 'Atlas', required: [{ text: 'image' }] },
+      ],
+    },
+  };
+  const expected = ['pass', 'missing', 'missing', 'pass', 'pass'];
+  assert.deepEqual(
+    (await v.projectCheck({ ...request, plan })).rows.map((r) => r.proposed),
+    expected
+  );
+  await v.wikiApply(plan);
+  assert.deepEqual(
+    (await v.projectCheck(request)).rows.map((r) => r.current),
+    expected
+  );
 });

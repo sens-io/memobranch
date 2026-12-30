@@ -46,10 +46,10 @@ function invalid(): never {
 // CommonMark does not expose source offsets for inline links. Reparse with
 // location markers to distinguish real destinations from matching examples,
 // labels or unused definitions. Only the path changes, never the saved page.
-export function currentEvidenceLinks(
+export function rewriteWikiLinks(
   markdown: string,
   pagePath: string,
-  replacements: ReadonlyMap<string, string | null>
+  replacementFor: (path: string) => string | null | undefined
 ) {
   if (!markdown.includes(']')) return markdown;
   const directory = posix.dirname(pagePath);
@@ -62,7 +62,7 @@ export function currentEvidenceLinks(
     } catch {
       return;
     }
-    const replacement = replacements.get(posix.join(directory, decoded));
+    const replacement = replacementFor(posix.join(directory, decoded));
     if (replacement === undefined) return;
     const next = replacement ? posix.relative(directory, replacement) : '#';
     return { path: next, destination: next + destination.slice(path.length) };
@@ -82,9 +82,9 @@ export function currentEvidenceLinks(
   }
   if (!changes) return markdown;
   const marker = 'mb-' + sha256(markdown).slice(0, 18) + '-';
-  // Numeric entities may encode a slash or a dot in the path. An actual
-  // query or fragment can include balanced parentheses and Unicode.
-  const candidate = /(\](?:\(|:)[ \t\r\n>]*<?)((?:&#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});|[^\s)>?#])+)/g;
+  // Keep the raw query/fragment text, including escaped or encoded separators.
+  // The parser has already decoded character references in node.destination.
+  const candidate = /(\](?:\(|:)[ \t\r\n>]*<?)([^\s)>]+)/g;
   const marked = markdown.replace(
     candidate,
     (_match, before: string, path: string, i: number) => before + marker + i + '/' + path
@@ -100,9 +100,17 @@ export function currentEvidenceLinks(
     const replacement = target(rest.slice(split + 1));
     if (replacement) edits.set(Number(rest.slice(0, split)), replacement.path);
   }
-  const output = markdown.replace(candidate, (match: string, before: string, _path: string, offset: number) =>
-    edits.has(offset) ? before + edits.get(offset)! : match
-  );
+  const output = markdown.replace(candidate, (match: string, before: string, raw: string, offset: number) => {
+    const path = edits.get(offset);
+    if (!path) return match;
+    const parts = /&#(x[\da-f]{1,6}|\d{1,7});|&(?:num|quest);|\\?[?#]/gi;
+    for (const token of raw.matchAll(parts)) {
+      const n = token[1];
+      if (n && ![35, 63].includes(Number(n[0]!.toLowerCase() === 'x' ? '0' + n : n))) continue;
+      return before + path + raw.slice(token.index);
+    }
+    return before + path;
+  });
   if (new XmlRenderer().render(expected) !== new XmlRenderer().render(parser.parse(output))) invalid();
   return output;
 }

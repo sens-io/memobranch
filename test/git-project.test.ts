@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { localAdminPrincipal, MemoryVault, openProject, projectFromEnv, syncSources } from '../src/index.js';
+import { wikiPageId } from '../src/wiki-schema.js';
 import { projectFixture } from './project-fixture.js';
 
 test('Git project switches versions without changing authority or applying new text', async t => {
@@ -276,6 +277,8 @@ test('a repeated entity key keeps both versions with their own links', async t =
       const source = result.pages[0];
       source.links = ['entity:atlas'];
       result.pages.push({ ...source, key: 'entity:atlas', pageType: 'entity', links: [source.key] });
+      const link = '[Atlas](' + wikiPageId('entity:atlas') + '.md#server)';
+      source.body += ' ' + link + ' and `' + link + '`';
     }
     return result as T;
   };
@@ -286,6 +289,10 @@ test('a repeated entity key keeps both versions with their own links', async t =
   await compile();
   const current = await vault.recall('Atlas');
   assert.equal(current.wikiPages.length, 2);
+  const version = current.wikiPages.find(p => p.key.startsWith('entity:atlas:version:'))!;
+  const body = current.wikiPages.find(p => p.key.startsWith('source:'))!.body;
+  assert.ok(body.includes('[Atlas](' + version.id + '.md#server)'));
+  assert.ok(body.includes('`[Atlas](' + wikiPageId('entity:atlas') + '.md#server)`'));
   assert.match(current.text,/4200/);
   assert.doesNotMatch(current.text,/4100/);
   await git('switch','-q','main');

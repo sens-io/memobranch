@@ -9,6 +9,7 @@ import { WikiProof, stableWikiJson } from './wiki-proof.js';
 import { wikiPlanSchema, wikiQueryResultSchema } from './wiki-schema.js';
 import { wikiImportArtifactSchema } from './wiki-import-artifact.js';
 import type { WikiPageType } from './wiki-types.js';
+import { rewriteWikiLinks } from './wiki-links.js';
 import { generatedLinksMarker } from './wiki.js';
 import type { MemoryVault, RecallResult } from './vault.js';
 
@@ -120,13 +121,17 @@ function wikiClaims(visible: string, source: boolean) {
 }
 
 function claimText(page: CheckCandidates[number]) {
+  // A real citation destination carries generated IDs and timestamps. Keep
+  // its authored label and any code examples that merely resemble links.
+  const claims = (markdown: string) => rewriteWikiLinks(markdown, page.path, path =>
+    path.startsWith('evidence/') || /^wiki\/pages\/wp-[a-f0-9]{24}\.md$/.test(path) ? null : undefined);
   if (page.kind === 'memory') {
     const footer = page.body.lastIndexOf('\n\n## Evidence\n\n');
-    const visible = footer < 0 ? page.body : page.body.slice(0, footer);
+    const visible = claims(footer < 0 ? page.body : page.body.slice(0, footer));
     const body = visible.replace(/^# [^\n]*\n\n/, '').split('\n\n## Applies when\n\n')[0]!;
     return { visible, body };
   }
-  const visible = page.body.split(generatedLinksMarker)[0]!;
+  const visible = claims(page.body.split(generatedLinksMarker)[0]!);
   if (page.imported) return wikiClaims(visible, true);
   if (page.kind === 'query' || page.kind === 'comparison') return wikiClaims(visible, false);
   return { visible, body: visible };
