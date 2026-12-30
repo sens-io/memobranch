@@ -19,6 +19,10 @@ A bound reader SHALL distinguish current Git evidence from changed, missing or u
 - **WHEN** an operator changes an effective interval on a two-version fact or a paragraph would also select a competing claim
 - **THEN** the earlier shared approval cannot authorize that change, expired alternatives cannot block a new review and the other branch retains its own supported knowledge
 
+#### Scenario: Use and replace a reviewed citation
+- **WHEN** a read switches between reviewed versions of a file or a new page depends on a paragraph from an older version
+- **THEN** real Markdown citations resolve to the uniquely matching approved file, examples and source records remain unchanged, and new claims require the full current evidence before approval
+
 ### Requirement: Private task continuation
 A handoff SHALL identify the receiving actor and project, distinguish observed from reported work, expire and convey no execution authority.
 

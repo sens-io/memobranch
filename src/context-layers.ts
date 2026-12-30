@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AgentMemoryError } from './errors.js';
 import { factEffectiveAt, factValidityConditions, factValidityFields } from './effective-time.js';
-import { readingSources, type ProjectPage, type ProjectReport, type ProjectSnapshot } from './git-project.js';
+import { readingSources, type ProjectHistory, type ProjectPage, type ProjectReport, type ProjectSnapshot } from './git-project.js';
 import type { ContextBlock, ContextBudgetOptions, ContextBudgetReport } from './context-budget.js';
 import { sha256 } from './utils.js';
 import { stableWikiJson } from './wiki-proof.js';
@@ -44,7 +44,7 @@ export function activeNow(doc: ProjectPage) {
     (m.type !== 'memory' || factEffectiveAt(m))
   );
 }
-export function recordOf(doc: ProjectPage, history?: Map<string, Set<string>>) {
+export function recordOf(doc: ProjectPage, history?: ProjectHistory) {
   const m = doc.meta;
   return {
     key: m.key,
@@ -64,7 +64,7 @@ interface Binding {
   tenantId: string;
   actor: string;
   project?: ProjectSnapshot | undefined;
-  history?: Map<string, Set<string>> | undefined;
+  history?: ProjectHistory | undefined;
 }
 // This is a content locator, never a grant. Expansion obtains the authorized
 // document from a fresh read and repeats approval, project and lifecycle checks.

@@ -1,5 +1,5 @@
 import { olderExternalReferences } from './source-timeline.js';
-import { checkReferences, openProject, projectChecks, projectError, projectNotice, readingSources, sourceBody, type GitProject, type ProjectSnapshot } from './git-project.js';
+import { checkReferences, openProject, projectChecks, projectError, projectNotice, readingSources, sourceBody, type GitProject, type ProjectHistory, type ProjectSnapshot } from './git-project.js';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { AgentMemoryError } from './errors.js';
@@ -47,7 +47,7 @@ interface State {
   omitFromPrompt?: Set<string>;
   project?: ProjectSnapshot;
   screened?: boolean;
-  history?: Map<string, Set<string>>;
+  history?: ProjectHistory;
   notice?: string;
   changed?: Set<string>;
   selection?: { includeSensitive?: boolean; includeSecret?: boolean };
@@ -1116,7 +1116,11 @@ export class WikiEngine {
     const expectedManifest = this.planManifest(state, plan.pages, plan.contextKeys, plan.sourceIds);
     for (const field of ['expectedRevisions', 'relevantPageVersions', 'ruleVersions', 'sourceHashes'] as const) if (stable(plan[field]) !== stable(expectedManifest[field])) fail('Wiki review manifest changed; regenerate the plan');
     const consulted = plan.contextKeys.map((key) => required(state.eligible.get(key), 'Wiki supporting page is unavailable'));
-    const history = new Set(consulted.flatMap(p => [...(state.history?.get(p.meta.id) ?? [])]));
+    const history = new Set(consulted.flatMap(p => [...(state.history?.get(p.meta.id)?.keys() ?? [])]));
+    // An accepted paragraph can still support the existing statement, but a
+    // new page using that context needs to verify the complete current file.
+    const paragraphs = new Set(consulted.flatMap(page => (page.meta.projectReview?.sources ?? [])
+      .flatMap(source => source.paragraph ? state.evidence.get(source.id)?.path ?? [] : [])));
     // Only an explicit, signed repair proposal approved through apply may resolve
     // a previous conflict. Compilation and automatically carried dependents keep it.
     const resolved = new Set(plan.kind === 'repair' ? plan.pages.filter(page => page.status === 'active').map(page => page.key) : []);
@@ -1215,10 +1219,10 @@ export class WikiEngine {
       page.body = renderPage({ ...draft, links: page.meta.links }, page.path, page.meta.evidence, state, plan.pages, visible);
       const old = state.pages.get(page.meta.key);
       const review = old?.meta.projectReview;
-      const inheritedHistory = page.meta.evidence.some(path => history.has(path));
+      const inheritedReview = page.meta.evidence.some(path => history.has(path) || paragraphs.has(path));
       const restoring = !!old && plan.kind === 'compile' &&
         sources.some(s => state.history?.get(old.meta.id)?.has(s.path) && draft.evidenceIds.includes(s.meta.id));
-      if ((review || inheritedHistory) && state.project && !review?.historical && (!old || restoring || contentIdentity(old) !== contentIdentity(page))) {
+      if ((review || inheritedReview) && state.project && !review?.historical && (!old || restoring || contentIdentity(old) !== contentIdentity(page))) {
         // Retain the full lineage. A new claim needs an exact current text for
         // each distinct Git file. It never inherits a paragraph or either-version exception.
         const current: { id: string }[] = [];

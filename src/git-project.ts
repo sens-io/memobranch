@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { AgentMemoryError } from './errors.js';
 import { operationSignal, throwIfCancelled } from './operation.js';
 import { sha256 } from './utils.js';
+import { currentEvidenceLinks } from './wiki-links.js';
 import type { EvidenceMeta, MarkdownDocument } from './types.js';
 
 export interface GitProject {
@@ -219,6 +220,7 @@ export async function checkReferences(record: Reference, evidence: Map<string, E
   return result;
 }
 
+export type ProjectHistory = Map<string, Map<string, string | null>>;
 export type ProjectPage = MarkdownDocument<import('./types.js').MemoryMeta | import('./wiki-types.js').WikiPageMeta>;
 
 export async function projectChecks(input: GitProject | undefined, pages: ProjectPage[], evidence: Map<string, Evidence>,
@@ -259,28 +261,40 @@ export async function projectChecks(input: GitProject | undefined, pages: Projec
     else if (result.status === 'current') result.status = 'unverified';
   }
   const report: ProjectReport = { commit: selected?.commit ?? null, mode: input?.mode ?? 'enforce', basis: 'committed-only', checks };
-  const history = new Map<string, Set<string>>();
-  const paths = new Map([...evidence].map(([path, e]) => [e.meta.id, path]));
+  const history: ProjectHistory = new Map();
+  const byId = new Map([...evidence.values()].map(e => [e.meta.id, e]));
   for (const decision of checks) if (decision.status === 'current') {
-    const archived = decision.sources.flatMap(s => s.status === 'historical' ? paths.get(s.id) ?? [] : []);
-    if (archived.length) history.set(decision.id, new Set(archived));
+    const redirects = new Map<string, string | null>();
+    for (const s of decision.sources) if (s.status === 'historical') {
+      const prior = byId.get(s.id);
+      if (!prior) continue;
+      const current = decision.sources.flatMap(entry => {
+        if (entry.status !== 'current') return [];
+        const next = byId.get(entry.id);
+        return next && next.meta.sourceUri === prior.meta.sourceUri && next.meta.scope === prior.meta.scope &&
+          next.meta.sensitivity === prior.meta.sensitivity ? [next.path] : [];
+      });
+      redirects.set(prior.path, current.length === 1 ? current[0]! : null);
+    }
+    if (redirects.size) history.set(decision.id, redirects);
   }
   return { blocked, report, project: selected, history };
 }
 
 /** Canonical documents retain their full lineage. Project-bound readers
  * show current citations, without rewriting an author's text or examples. */
-export function readingSources(doc: ProjectPage, history?: Map<string, Set<string>>) {
+export function readingSources(doc: ProjectPage, history?: ProjectHistory) {
   const archived = history?.get(doc.meta.id);
   if (!archived) return { body: doc.body, evidence: [...doc.meta.evidence] };
   const evidence = doc.meta.evidence.filter(path => !archived.has(path));
   const ordinary = doc.meta.type === 'memory' || doc.meta.key.startsWith('legacy:');
   const marker = ordinary ? '\n\n## Evidence\n\n' : '\n\n<!-- MEMOBRANCH_WIKI_LINKS -->\n\n## Source evidence\n\n';
   const at = doc.body.lastIndexOf(marker);
-  if (at < 0) return { body: doc.body, evidence };
-  const lines = new Set([...archived].map(path => '- [' + posix.basename(path, ordinary ? '' : '.md') + '](' +
+  const text = currentEvidenceLinks(at < 0 ? doc.body : doc.body.slice(0, at), doc.path, archived);
+  if (at < 0) return { body: text, evidence };
+  const lines = new Set([...archived.keys()].map(path => '- [' + posix.basename(path, ordinary ? '' : '.md') + '](' +
     posix.relative(posix.dirname(doc.path), path) + ')'));
-  const body = doc.body.slice(0, at) + doc.body.slice(at).split('\n').filter(line => !lines.has(line)).join('\n');
+  const body = text + doc.body.slice(at).split('\n').filter(line => !lines.has(line)).join('\n');
   return { body, evidence };
 }
 

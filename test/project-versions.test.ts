@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { MemoryVault, localAdminPrincipal } from '../src/index.js';
+import { currentEvidenceLinks } from '../src/wiki-links.js';
 import { wikiPageId } from '../src/wiki-schema.js';
 import { startWebServer } from '../src/web.js';
 import { projectFixture } from './project-fixture.js';
@@ -759,5 +760,138 @@ test('a repair cannot claim only a historical source while keeping current linea
   const repaired = await v.wikiLint({ semantic: true });
   assert.equal(repaired.semantic, 'available');
   await v.wikiApply(repaired.plans[0]);
+  assert.match((await v.recall('Atlas')).text, /4100/);
+});
+
+test('an initial paragraph approval can lead to a current full summary and refreshed answer', async (t) => {
+  const { vault: v, initial, capture, commit, fact, llm } = await projectFixture(t);
+  const first = await capture();
+  const a = String(first.meta.id),
+    id = wikiPageId('source:' + a);
+  await v.wikiIngest({ evidenceIds: [a], apply: true });
+  await v.reviewProject({
+    action: 'review',
+    id,
+    revision: 1,
+    commit: initial,
+    sources: [{ id: a, paragraph: 1 }],
+    confirm: true,
+  });
+  const { plan } = await v.wikiFile(await v.wikiQuery('Which Atlas port?'), {
+    title: 'Answer from first text',
+    apply: true,
+  });
+  await v.projectImpact({ action: 'watch', pageId: wikiPageId(plan.query!.key), revision: 1, confirm: true });
+  await commit('guide.md', fact(4100) + '\n\nAtlas notes are current.');
+  const second = await capture();
+  const b = String(second.meta.id);
+  const pending = await v.projectImpact({ action: 'list' });
+  assert.ok(pending.action === 'list' && !pending.watches[0]!.ready);
+  const group = pending.groups[0]!;
+  const next = await v.projectImpact({ action: 'prepare', id: group.id, version: group.version, confirm: true });
+  assert.ok(next.action === 'prepare' && next.plan);
+  const preview = await v.wikiPreview(next.plan);
+  const target = preview.pages.find((p) => p.key === 'source:' + b)!.after;
+  assert.deepEqual(target.projectReview?.sources, [{ id: b }]);
+  assert.deepEqual(new Set(target.evidence), new Set([first.path, second.path]));
+  await v.wikiApply(next.plan);
+  const latest = await v.recall('Atlas');
+  assert.ok(latest.wikiPages.some((p) => p.id === wikiPageId('source:' + b)));
+  assert.match(latest.text, /notes are current/);
+  const ready = await v.projectImpact({ action: 'list' });
+  assert.ok(ready.action === 'list' && ready.watches[0]!.ready);
+  const original = llm.wiki;
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], args: object) => {
+    if (op === 'navigate') return { keys: ['source:' + b] } as T;
+    return original<T>(op, args);
+  };
+  const w = ready.watches[0]!;
+  const update = await v.projectImpact({ action: 'refresh', id: w.id, version: w.version, confirm: true });
+  assert.ok(update.action === 'refresh');
+  assert.deepEqual(update.answer.citations[0]!.evidence, [second.path]);
+  await v.wikiApply(update.plan);
+  const done = await v.projectImpact({ action: 'list' });
+  assert.ok(done.action === 'list' && !done.watches[0]!.changed);
+});
+
+test('reading a versioned source only retargets approved same-file Markdown destinations', async (t) => {
+  const { vault: v, initial, capture, git, commit, fact, llm } = await projectFixture(t);
+  const first = await capture();
+  const from = String(first.meta.id),
+    id = wikiPageId('source:' + from);
+  const url = '../../' + first.path;
+  const original = llm.wiki;
+  const body =
+    'Atlas 4100 [guide](' + url + '#port) and [again][ref].\n\n[ref]: <' + url + '>\n\n`[example](' + url + ')`';
+  llm.wiki = async <T>(op: Parameters<typeof original>[0], args: object) => {
+    const reply = await original<any>(op, args);
+    if (op === 'compile') reply.pages[0].body = body;
+    return reply;
+  };
+  await v.wikiIngest({ evidenceIds: [from], apply: true });
+  await git('switch', '-qc', 'second');
+  const revision = await commit('guide.md', fact(4100) + '\n\nOther details.');
+  const second = await capture(),
+    to = String(second.meta.id);
+  await v.reviewProject({ action: 'both', id, from, to, revision: 1, commit: revision, confirm: true });
+  const result = await v.recall('Atlas');
+  const updated = body.replace(url, '../../' + second.path).replace('<' + url + '>', '<../../' + second.path + '>');
+  assert.deepEqual(result.wikiPages[0]!.evidence, [second.path]);
+  assert.ok(result.wikiPages[0]!.body.startsWith(updated));
+  const answer = await v.wikiQuery('Atlas');
+  assert.equal(answer.answer, updated);
+  assert.deepEqual(answer.citations[0]!.evidence, [second.path]);
+  assert.ok((await v.get(id)).body.startsWith(body));
+  await git('switch', '-q', 'main');
+  assert.equal((await v.wikiQuery('Atlas')).answer, body);
+  assert.equal(((await v.projectStatus()) as any).commit, initial);
+});
+
+test('current evidence links keep Markdown labels, suffixes, quoted examples and unrelated targets', () => {
+  const old = '../../evidence/a.md',
+    current = '../../evidence/b.md';
+  const records = new Map([
+    ['evidence/a.md', 'evidence/b.md'],
+    ['evidence/c.md', null],
+  ]);
+  const project = (text: string) => currentEvidenceLinks(text, 'wiki/pages/wp-page.md', records);
+  const sample = [
+    '[Port](' + old + '?ref=(user)#小节 "title")',
+    '![Icon](<' + old + '#port(1)>)',
+    '[Name][' + old + ']\n\n[' + old + ']:\n  <../../evidence/%61.md#port> "link title"',
+    '> [Guide](../..&#47;evidence/a.md?x=2&amp;y=1)',
+    'Quote `[see](' + old + ')` and literal ' + old,
+    '~~~markdown\n[test](' + old + ')\n~~~',
+    '[keep](../../evidence/keep.md) [foreign](https://example.org/evidence/a.md)',
+    '[ambiguous](../../evidence/c.md)',
+    '[unused]: ' + old,
+  ];
+  const expected = [...sample];
+  expected[0] = sample[0]!.replace(old, current);
+  expected[1] = sample[1]!.replace(old, current);
+  expected[2] = sample[2]!.replace('%61.md', 'b.md');
+  expected[3] = sample[3]!.replace('../..&#47;evidence/a.md', current);
+  expected[7] = '[ambiguous](#)';
+  assert.equal(project(sample.join('\n\n')), expected.join('\n\n'));
+});
+
+test('a new summary cannot silently inherit an outdated whole source from a paragraph-only page', async (t) => {
+  const { vault: v, initial, capture, commit, fact, sync } = await projectFixture(t);
+  const a = String((await capture()).meta.id);
+  await v.wikiIngest({ evidenceIds: [a], apply: true });
+  await v.reviewProject({
+    action: 'review',
+    id: wikiPageId('source:' + a),
+    revision: 1,
+    commit: initial,
+    sources: [{ id: a, paragraph: 1 }],
+    confirm: true,
+  });
+  await commit('guide.md', fact(4100) + '\n\nThe new instructions.');
+  await commit('extra.md', 'Atlas schedule.');
+  const extra = (await sync()).entries.find((e) => e.path === 'extra.md')!.evidenceId!;
+  const revision = await v.git.run(['rev-parse', 'HEAD']);
+  await assert.rejects(v.wikiIngest({ evidenceIds: [extra], apply: true }), invalid);
+  assert.equal(await v.git.run(['rev-parse', 'HEAD']), revision);
   assert.match((await v.recall('Atlas')).text, /4100/);
 });
