@@ -14,4 +14,4 @@ COPY package.json /app/
 USER node
 WORKDIR /vault
 # Disposable inspection vault only. Keep stdout reserved for MCP frames.
-ENTRYPOINT ["sh", "-ec", "umask 077; node /app/dist/cli.js init </dev/null >&2; export AMEM_VAULT=/vault AMEM_PERMISSIONS=read AMEM_TENANT_ID=$(node -p 'require(\"./agent-memory.json\").tenantId'); exec node /app/dist/mcp.js"]
+ENTRYPOINT ["sh", "-ec", "umask 077; node /app/dist/cli.js init </dev/null >&2; export AMEM_VAULT=/vault AMEM_MCP_PROFILE=inspect AMEM_PERMISSIONS=read AMEM_TENANT_ID=$(node -p 'require(\"./agent-memory.json\").tenantId'); exec node /app/dist/mcp.js"]

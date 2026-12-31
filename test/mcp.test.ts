@@ -82,8 +82,11 @@ test('Registry npm invocation uses the configured vault with read-only access', 
       args: [resolve(pkg.bin[entry.identifier]), ...entry.packageArguments.map((arg: {value: string}) => arg.value)],
       env: { AMEM_VAULT: root, AMEM_TENANT_ID: (await vault.config()).tenantId },
     }));
+    assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(),
+      ['memory_capture', 'memory_expand', 'memory_history', 'memory_recall']);
     const result = await client.callTool({ name: 'memory_recall', arguments: { query: 'test' } });
     assert.ok(!result.isError, JSON.stringify(result));
+    assert.deepEqual(result.structuredContent, JSON.parse((result.content as {text:string}[])[0]!.text));
     const denied = await client.callTool({ name: 'memory_capture', arguments: { content: 'must not write' } });
     assert.equal(denied.isError, true);
     assert.match(JSON.stringify(denied.content), /permission|denied/i);
@@ -91,4 +94,34 @@ test('Registry npm invocation uses the configured vault with read-only access', 
     await client.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('inspection exposes only documented reads even with write permission', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'memobranch-inspect-'));
+  const client = new Client({ name: 'inspect-test', version: '1' });
+  t.after(async () => { await client.close(); await rm(root, { recursive: true, force: true }); });
+  const vault = new MemoryVault(root);
+  await vault.initialize('inspect');
+  const before = await vault.history();
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [resolve('dist/mcp.js'), root],
+    env: { AMEM_MCP_PROFILE: 'inspect', AMEM_TENANT_ID: (await vault.config()).tenantId, AMEM_PERMISSIONS: 'read,write' },
+    stderr: 'pipe',
+  }));
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['memory_expand', 'memory_history', 'memory_recall']);
+  for (const tool of tools) {
+    assert.ok(tool.outputSchema);
+    assert.equal(tool.inputSchema.additionalProperties, false);
+    for (const field of Object.values(tool.inputSchema.properties ?? {})) {
+      assert.ok((field as { description?: string }).description, tool.name);
+    }
+  }
+  const history = await client.callTool({ name: 'memory_history', arguments: { limit: 1 } });
+  assert.deepEqual(history.structuredContent, { commits: JSON.parse((history.content as {text:string}[])[0]!.text) });
+  const denied = await client.callTool({ name: 'memory_capture', arguments: { content: 'should never run' } })
+    .catch((error: Error) => ({ isError: true, content: error.message }));
+  assert.equal(denied.isError, true);
+  assert.match(JSON.stringify(denied.content), /not found|unknown tool|not registered/i);
+  assert.deepEqual(await vault.history(), before);
 });

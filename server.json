@@ -2,17 +2,17 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.sens-io/memobranch",
   "title": "MemoBranch",
-  "description": "Search and review local Markdown memories for AI agents with Git history and source links.",
+  "description": "Recall local Markdown memories, expand source-backed records and trace Git history.",
   "repository": {
     "url": "https://github.com/sens-io/memobranch",
     "source": "github"
   },
-  "version": "1.2.0",
+  "version": "1.2.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "memobranch",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "transport": { "type": "stdio" },
       "packageArguments": [
         { "type": "positional", "value": "mcp" }

@@ -35,7 +35,7 @@ MemoBranch 把长期记忆保存在本地 Markdown Wiki 中，用 Git 记录变�
 安装 Node.js 20+ 和 Git 后，用一条命令启动临时资料库。首次运行会从 npm 下载演示包，无需模型密钥。
 
 ```bash
-npx --yes memobranch@1.2.0 demo
+npx --yes memobranch@1.2.1 demo
 ```
 
 1. 打开终端显示的本机地址，输入同一终端中的令牌。
@@ -60,7 +60,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-如需固定版本，可使用 `npm install -g memobranch@1.2.0`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
+如需固定版本，可使用 `npm install -g memobranch@1.2.1`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
 
 #### 从源码安装（开发用途）
 
@@ -404,7 +404,7 @@ Git 安装会通过 `prepare` 构建 TypeScript。pnpm 10 及更新版本需要�
 
 取消按调用隔离，不会中止其他会话的模型请求。等待锁或尚未进入提交阶段的写入会停止并回滚；已经进入提交阶段的事务、恢复和密码学擦除会安全收尾，然后返回 `OPERATION_CANCELLED`。若已产生提交，错误的 `details.committed` 会列出操作与提交号；取消后不会再启动提炼或后续写入。插件卸载会取消并等待其拥有的调用完成清理。
 
-Git 命令默认最多运行 30 秒，可通过 `AMEM_GIT_TIMEOUT_MS` 调整（`1..300000` 毫秒），取消或超时会终止所属传输进程。已确认成功的推送不会被本地回滚；若推送在确认前被中断，远端结果可能不确定，应先检查远端状态再重试。建议 Agent 在需要长期上下文的任务开始前调用 `memory_context`。
+Git 命令默认最多运行 30 秒，可通过 `AMEM_GIT_TIMEOUT_MS` 调整（`1..300000` 毫秒），取消或超时会终止所属传输进程。已确认成功的推送不会被本地回滚；若推送在确认前被中断，远端结果可能不确定，应先检查远端状态再重试。建议 Agent 在需要长期上下文的任务开始前调用 `memory_recall`。
 
 ## 🖥 Web 管理界面
 
@@ -416,7 +416,7 @@ Git 命令默认最多运行 30 秒，可通过 `AMEM_GIT_TIMEOUT_MS` 调整（`
 > 自 npm `1.1.0` 起提供。安装或升级后即可启动：
 
 ```bash
-npm install -g memobranch@1.2.0
+npm install -g memobranch@1.2.1
 memobranch web --root /absolute/path/to/memory-vault --port 0
 ```
 
@@ -437,6 +437,10 @@ memobranch web --root /absolute/path/to/memory-vault --port 0
 证据与候选正文在上述 HTTP 字节预算内遵循核心配置的字符上限。管理界面的读取与同步计划生成持有跨进程 vault 锁，等待正在执行的写入结束后再展示结果；持久化任务在模型调用期间释放锁，保存结果前重新校验。等待有时间上限且可取消，较长的同步计划请求可能暂时阻塞写入。未恢复事务会阻止内容读取，但会话连接和健康诊断仍可用于执行恢复。
 
 ## 🔌 MCP 接入
+
+**选择工具集（1.2.1）**。npm 的 `mcp` 子命令默认使用 `core`。先用 `memory_recall` 召回，再用 `memory_expand` 展开缩略引用，或用 `memory_history` 查变更。采集证据的 `memory_capture` 需要写入权限。已有 Wiki、审核、共享或维护流程请在升级前设置 `AMEM_MCP_PROFILE=full`。下方独立命令 `memobranch-mcp` 仍默认使用 `full`。切换工具集不会授予权限。
+
+[Glama 检查版](https://glama.ai/mcp/servers/sens-io/memobranch) 使用 `inspect` 和只读权限，每次启动新建空库，仅提供召回、展开和历史查询。持久保存记忆请使用本地安装版。
 
 从 1.1.1 起，Registry 客户端可以通过 npm 包的 `mcp` 子命令启动标准输入输出服务。将 `AMEM_VAULT` 设为已初始化资料库的绝对路径，将 `AMEM_TENANT_ID` 设为该库的 `tenantId`。默认权限为只读。
 

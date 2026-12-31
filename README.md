@@ -35,7 +35,7 @@ MemoBranch keeps long-term memory in a local Markdown Wiki backed by Git. Follow
 With Node.js 20+ and Git installed, start a temporary vault. The first run downloads MemoBranch from npm. No model key is needed.
 
 ```bash
-npx --yes memobranch@1.2.0 demo
+npx --yes memobranch@1.2.1 demo
 ```
 
 1. Open the local URL and enter the token printed in the same terminal.
@@ -60,7 +60,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-To pin this release, use `npm install -g memobranch@1.2.0`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
+To pin this release, use `npm install -g memobranch@1.2.1`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
 
 #### From Source (Development)
 
@@ -404,7 +404,7 @@ All tools declare typed arguments and standardized output through the official `
 
 Cancellation is isolated per invocation and does not stop model requests belonging to other sessions. Writes waiting for a lock or not yet in the commit phase stop and roll back. Transactions already in the commit phase, recovery, and cryptographic erasure settle safely before returning `OPERATION_CANCELLED`. If a commit was produced, the error's `details.committed` lists the operation and commit ID. No extraction or subsequent write starts after cancellation. Plugin unload cancels and awaits cleanup of all calls it owns.
 
-Git commands run for at most 30 seconds by default, configurable through `AMEM_GIT_TIMEOUT_MS` (`1..300000` milliseconds). Cancellation or timeout terminates the associated transport processes. A confirmed successful push is not rolled back locally. If a push is interrupted before confirmation, the remote outcome may be unknown; inspect remote status before retrying. Agents should call `memory_context` before tasks that need long-term context.
+Git commands run for at most 30 seconds by default, configurable through `AMEM_GIT_TIMEOUT_MS` (`1..300000` milliseconds). Cancellation or timeout terminates the associated transport processes. A confirmed successful push is not rolled back locally. If a push is interrupted before confirmation, the remote outcome may be unknown; inspect remote status before retrying. Agents should call `memory_recall` before tasks that need long-term context.
 
 ## 🖥 Web Management
 
@@ -416,7 +416,7 @@ The local management console offers a dashboard, authorized memory/evidence brow
 > Available starting with npm version `1.1.0`. Install or upgrade, then start the console:
 
 ```bash
-npm install -g memobranch@1.2.0
+npm install -g memobranch@1.2.1
 memobranch web --root /absolute/path/to/memory-vault --port 0
 ```
 
@@ -437,6 +437,10 @@ Web requests are capped at 1 MiB, except explicit Wiki plan approval, answer fil
 Capture and proposal text follow the configured core character limit within that HTTP byte budget. Management reads and synchronous planning hold the cross-process vault lock so active writes settle before their results become visible. Durable jobs instead release it during model calls and validate again before storing results. Lock waits are bounded and cancellable; long synchronous planning requests may temporarily block writers. Pending recovery blocks content reads, while session and health diagnostics remain available for recovery.
 
 ## 🔌 MCP Integration
+
+**Choose a tool set (1.2.1).** The npm `mcp` subcommand defaults to `core`. Start with `memory_recall`, use `memory_expand` for a compact reference, or `memory_history` to trace a change. `memory_capture` requires write access. For existing Wiki, review, sharing or maintenance workflows, set `AMEM_MCP_PROFILE=full` before upgrading. The standalone `memobranch-mcp` command below still defaults to `full`. Profiles never grant permissions.
+
+[Glama inspection](https://glama.ai/mcp/servers/sens-io/memobranch) uses `inspect` with read access and a fresh empty vault. Only recall, expansion and history are available. Install locally for persistent memory.
 
 From 1.1.1, Registry clients can launch the npm package with the `mcp` subcommand over stdio. Set `AMEM_VAULT` to the absolute path of an initialized vault and `AMEM_TENANT_ID` to its `tenantId`. Access defaults to read-only.
 

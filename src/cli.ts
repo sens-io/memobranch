@@ -49,6 +49,7 @@ async function main(): Promise<void> {
     if (process.argv.length !== 3) throw new Error('mcp accepts no arguments. Set AMEM_VAULT to the initialized vault path.');
     // The standalone server reads argv[2] as a vault path.
     process.argv.splice(2, 1);
+    process.env.AMEM_MCP_PROFILE ??= 'core';
     await import('./mcp.js');
     return;
   }
