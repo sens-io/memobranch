@@ -18,6 +18,11 @@ The system SHALL persist a versioned, atomically written search index outside Gi
 ### Requirement: Lexical retrieval supports English and CJK text
 The lexical ranker MUST index normalized Latin terms and CJK characters/bigrams and MUST produce deterministic ranking for an unchanged vault.
 
+#### Scenario: An English keyword ends a sentence
+- **WHEN** an authorized reader searches or recalls an English keyword with or without sentence punctuation
+- **THEN** lexical results and scores are equivalent for the same keyword, including after reopening a vault with the previous index
+- **AND** periods inside identifiers such as `api.example.test` and `v1.2.3` remain significant, and the original text is unchanged
+
 #### Scenario: Chinese preference is queried
 - **WHEN** a canonical Chinese memory is searched with overlapping Chinese terms
 - **THEN** it is returned without requiring an embedding provider

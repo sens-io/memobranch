@@ -734,7 +734,10 @@ export class WikiEngine {
 
   async search(query: string, options: { includeSensitive?: boolean; includeSecret?: boolean; limit?: number }): Promise<SearchHit[]> {
     const state = await this.load('read', false, options);
-    const terms = unique(query.toLowerCase().split(/\s+/u).filter(Boolean));
+    // Only unwrap a single English keyword. Preserve literal Wiki matching for phrases and other scripts.
+    const lower = query.trim().toLowerCase();
+    const keyword = lower.match(/^[“‘"']*([a-z0-9][a-z0-9._'’-]*(?<![.'’]))[.,!?:;…。，．！？：；”’"']*$/u)?.[1];
+    const terms = keyword ? [keyword] : unique(lower.split(/\s+/u).filter(Boolean));
     return [...state.eligible.values()].filter((page) => !page.meta.key.startsWith('legacy:') && page.meta.status === 'active')
       .filter((page) => page.meta.sensitivity !== 'sensitive' || options.includeSensitive === true)
       .filter((page) => page.meta.sensitivity !== 'secret' || options.includeSecret === true)
