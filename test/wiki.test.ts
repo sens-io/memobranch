@@ -98,17 +98,19 @@ test('W01 W02 W04 I01 I04 I07: additive rules, six page purposes, incremental co
 
 test('Wiki keyword searches ignore sentence endings and keep dotted terms intact', async () => {
   const { vault } = await fixture();
-  const source = await vault.capture({ content: 'AtlasStore uses api.example.test for snapshots.', scope: 'public', sensitivity: 'public' });
+  const source = await vault.capture({ content: 'AtlasStore uses api.example.test for snapshots. 原文包含“简体中文”。', scope: 'public', sensitivity: 'public' });
   await vault.wikiIngest({ evidenceIds: [source.evidenceId], apply: true });
   const before = await snapshot(vault);
   const hits = await vault.search('AtlasStore');
   assert.ok(hits.some(hit => hit.kind === 'entity'));
-  for (const query of ['AtlasStore.', 'AtlasStore...', 'AtlasStore?', 'AtlasStore！', '“AtlasStore.”']) {
+  for (const query of ['AtlasStore.', 'AtlasStore...', 'AtlasStore?', 'AtlasStore！', '“AtlasStore.”', 'AtlasStore．']) {
     assert.deepEqual(await vault.search(query), hits, query);
   }
   assert.deepEqual(await vault.search('api.example.test.'), await vault.search('api.example.test'));
   assert.ok((await vault.recall('api.example.test.')).wikiPages.length > 0);
   assert.deepEqual(await vault.search('api.example.other.'), []);
+  assert.deepEqual(await vault.search('"AtlasStore errors"'), []);
+  assert.deepEqual(await vault.search('“中文”'), []);
   assert.deepEqual(await vault.search('...'), []);
   assert.equal(await snapshot(vault), before);
 });

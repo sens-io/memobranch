@@ -103,26 +103,31 @@ test('English keywords match across sentence endings without splitting dotted id
 
 test('the first keyword search refreshes a version 6 index without changing the memory', async () => {
   const vault = await freshVault();
-  await vault.propose({
-    kind: 'fact', key: 'default locale', statement: 'The documentation is in English.',
-    scope: 'project', sensitivity: 'internal', confidence: 1, explicit: true, conditions: [], tags: [],
-  });
+  for (const [key, statement] of [
+    ['default locale', 'The documentation is in English.'],
+    ['glossary', 'English names have English explanations.'],
+  ] as const) {
+    await vault.propose({ kind: 'fact', key, statement, scope: 'project', sensitivity: 'internal',
+      confidence: 1, explicit: true, conditions: [], tags: [] });
+  }
   await vault.consolidate();
   await vault.reindex();
   const path = join(vault.root, '.amem', 'search-index.json');
   const cached = JSON.parse(await readFile(path, 'utf8'));
-  const original = await vault.get(cached.documents[0].id);
+  const original = await vault.get((await vault.search('locale'))[0]!.id);
   const head = await vault.git.run(['rev-parse', 'HEAD']);
   await writeFile(path, JSON.stringify({ ...cached, version: 6 }));
 
   const reopened = new MemoryVault(vault.root);
   const first = await reopened.searchDetailed('English');
   assert.equal(first.indexRebuilt, true);
-  assert.equal(first.hits[0]?.id, original.meta.id);
-  const warm = await reopened.searchDetailed('English.');
+  assert.deepEqual(first.hits.map(hit => hit.title), ['glossary', 'default locale']);
+  assert.ok(first.hits[0]!.score > first.hits[1]!.score);
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).version, 7);
+  const warm = await new MemoryVault(vault.root).searchDetailed('English.');
   assert.equal(warm.indexRebuilt, false);
   assert.deepEqual(warm.hits, first.hits);
-  assert.deepEqual(await reopened.get(first.hits[0]!.id), original);
+  assert.deepEqual(await reopened.get(first.hits[1]!.id), original);
   assert.equal(await reopened.git.run(['rev-parse', 'HEAD']), head);
 });
 
