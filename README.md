@@ -438,7 +438,7 @@ Capture and proposal text follow the configured core character limit within that
 
 ## 🔌 MCP Integration
 
-**Choose a tool set (1.2.1).** The npm `mcp` subcommand defaults to `core`. Start with `memory_recall`, use `memory_expand` for a compact reference, or `memory_history` to trace a change. `memory_capture` requires write access. For existing Wiki, review, sharing or maintenance workflows, set `AMEM_MCP_PROFILE=full` before upgrading. The standalone `memobranch-mcp` command below still defaults to `full`. Profiles never grant permissions.
+**Choose a tool set (unreleased).** The npm `mcp` subcommand defaults to `core`. Start with `memory_recall`, use `memory_expand` for a compact reference, or `memory_history` to trace a change. `memory_capture` requires write access. For existing Wiki, review, sharing or maintenance workflows, set `AMEM_MCP_PROFILE=full` before upgrading. The standalone `memobranch-mcp` command below still defaults to `full`. Profiles never grant permissions.
 
 [Glama inspection](https://glama.ai/mcp/servers/sens-io/memobranch) uses `inspect` with read access and a fresh empty vault. Only recall, expansion and history are available. Install locally for persistent memory.
 

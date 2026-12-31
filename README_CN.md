@@ -438,7 +438,7 @@ memobranch web --root /absolute/path/to/memory-vault --port 0
 
 ## 🔌 MCP 接入
 
-**选择工具集（1.2.1）**。npm 的 `mcp` 子命令默认使用 `core`。先用 `memory_recall` 召回，再用 `memory_expand` 展开缩略引用，或用 `memory_history` 查变更。采集证据的 `memory_capture` 需要写入权限。已有 Wiki、审核、共享或维护流程请在升级前设置 `AMEM_MCP_PROFILE=full`。下方独立命令 `memobranch-mcp` 仍默认使用 `full`。切换工具集不会授予权限。
+**选择工具集（尚未发布）**。npm 的 `mcp` 子命令默认使用 `core`。先用 `memory_recall` 召回，再用 `memory_expand` 展开缩略引用，或用 `memory_history` 查变更。采集证据的 `memory_capture` 需要写入权限。已有 Wiki、审核、共享或维护流程请在升级前设置 `AMEM_MCP_PROFILE=full`。下方独立命令 `memobranch-mcp` 仍默认使用 `full`。切换工具集不会授予权限。
 
 [Glama 检查版](https://glama.ai/mcp/servers/sens-io/memobranch) 使用 `inspect` 和只读权限，每次启动新建空库，仅提供召回、展开和历史查询。持久保存记忆请使用本地安装版。
 
