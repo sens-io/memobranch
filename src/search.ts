@@ -13,7 +13,7 @@ import type { MarkdownDocument, Scope, SearchHit, Sensitivity, VaultConfig } fro
 import { pendingTransactionCount } from './transaction.js';
 import { resolveInside, sha256, unique, withFileLock, writeText } from './utils.js';
 
-const INDEX_VERSION = 6 as const;
+const INDEX_VERSION = 7 as const;
 const EMBEDDING_CACHE_VERSION = 1 as const;
 
 export interface IndexedDocument {
@@ -647,7 +647,8 @@ async function listMarkdown(root: string): Promise<string[]> {
 
 function tokenize(value: string): string[] {
   const normalized = value.normalize('NFKC').toLowerCase();
-  const words = normalized.match(/[a-z0-9][a-z0-9._-]*/g) ?? [];
+  // Keep dots inside names and versions, but exclude sentence-ending dots and ellipses.
+  const words = normalized.match(/[a-z0-9][a-z0-9._-]*(?<!\.)/g) ?? [];
   const runs = normalized.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu) ?? [];
   const cjk: string[] = [];
   for (const run of runs) {

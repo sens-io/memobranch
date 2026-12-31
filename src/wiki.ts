@@ -734,7 +734,10 @@ export class WikiEngine {
 
   async search(query: string, options: { includeSensitive?: boolean; includeSecret?: boolean; limit?: number }): Promise<SearchHit[]> {
     const state = await this.load('read', false, options);
-    const terms = unique(query.toLowerCase().split(/\s+/u).filter(Boolean));
+    // Wiki matching uses substrings. Strip sentence endings after English terms, not their internal dots.
+    const terms = unique(query.toLowerCase().split(/\s+/u)
+      .map(term => term.replace(/^[“‘"']+|(?<=[a-z0-9_-]|^)[.,!?:;…。，．！？：；”’"']+$/gu, ''))
+      .filter(Boolean));
     return [...state.eligible.values()].filter((page) => !page.meta.key.startsWith('legacy:') && page.meta.status === 'active')
       .filter((page) => page.meta.sensitivity !== 'sensitive' || options.includeSensitive === true)
       .filter((page) => page.meta.sensitivity !== 'secret' || options.includeSecret === true)

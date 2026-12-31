@@ -104,7 +104,7 @@ test('effective time: current retrieval excludes future/ended records, keeps dat
   const current = await vault.recall('Atlas'); assert.ok(current.text.includes('validFrom'));
   assert.equal(current.memories[0]!.validFrom, from); assert.match(current.text, /exclusive/);
   assert.match(await readFile(join(root, 'MEMORY.md'), 'utf8'), /Fact effective from/);
-  assert.equal(JSON.parse(await readFile(join(root, '.amem/search-index.json'), 'utf8')).version, 6);
+  assert.equal(JSON.parse(await readFile(join(root, '.amem/search-index.json'), 'utf8')).version, 7);
   const schema = await vault.get(record.memoryId);
   assert.throws(() => assertManagedDocument({ ...schema, meta: { ...schema.meta, validFrom: until, validUntil: from } }), { code: 'VALIDATION_FAILED' });
   assert.equal(effectiveTimestamp('2026-09-01T08:00:00+08:00'), from);

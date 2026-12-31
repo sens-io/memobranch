@@ -75,6 +75,57 @@ test('explicit candidate becomes canonical, searchable memory with provenance', 
   assert.equal(report.counts.activeMemories, 1);
 });
 
+test('English keywords match across sentence endings without splitting dotted identifiers', async () => {
+  const vault = await freshVault();
+  await vault.propose({
+    kind: 'preference', key: 'reply style', scope: 'user', sensitivity: 'internal',
+    statement: 'Reply in Chinese. Use api.example.test. Install v1.2.3... Read setup_notes-v2.md.',
+    confidence: 1, explicit: true, conditions: [], tags: [],
+  });
+  await vault.consolidate();
+
+  const hits = await vault.search('Chinese');
+  assert.equal(hits.length, 1);
+  assert.match(hits[0]!.snippet, /Reply in Chinese\./);
+  for (const query of ['Chinese.', 'CHINESE...', 'Chinese…', 'Chinese!', 'Chinese?', 'Chinese。', '“Chinese.”']) {
+    assert.deepEqual(await vault.search(query), hits, query);
+  }
+  assert.equal((await vault.recall('Chinese')).memories[0]?.id, hits[0]!.id);
+  assert.equal((await vault.recall('Install.')).memories[0]?.id, hits[0]!.id);
+  for (const keyword of ['api.example.test', 'v1.2.3', 'setup_notes-v2.md']) {
+    assert.equal((await vault.search(keyword))[0]?.id, hits[0]!.id, keyword);
+    assert.deepEqual(await vault.search(keyword + '.'), await vault.search(keyword));
+  }
+  for (const query of ['Chines', 'example', 'v1.2.4', 'setup_notes', '...', '?!']) {
+    assert.deepEqual(await vault.search(query), [], query);
+  }
+});
+
+test('the first keyword search refreshes a version 6 index without changing the memory', async () => {
+  const vault = await freshVault();
+  await vault.propose({
+    kind: 'fact', key: 'default locale', statement: 'The documentation is in English.',
+    scope: 'project', sensitivity: 'internal', confidence: 1, explicit: true, conditions: [], tags: [],
+  });
+  await vault.consolidate();
+  await vault.reindex();
+  const path = join(vault.root, '.amem', 'search-index.json');
+  const cached = JSON.parse(await readFile(path, 'utf8'));
+  const original = await vault.get(cached.documents[0].id);
+  const head = await vault.git.run(['rev-parse', 'HEAD']);
+  await writeFile(path, JSON.stringify({ ...cached, version: 6 }));
+
+  const reopened = new MemoryVault(vault.root);
+  const first = await reopened.searchDetailed('English');
+  assert.equal(first.indexRebuilt, true);
+  assert.equal(first.hits[0]?.id, original.meta.id);
+  const warm = await reopened.searchDetailed('English.');
+  assert.equal(warm.indexRebuilt, false);
+  assert.deepEqual(warm.hits, first.hits);
+  assert.deepEqual(await reopened.get(first.hits[0]!.id), original);
+  assert.equal(await reopened.git.run(['rev-parse', 'HEAD']), head);
+});
+
 test('conflicting statements stay visible until approval supersedes the old memory', async () => {
   const vault = await freshVault();
   const oldCandidate = await vault.propose({
@@ -109,6 +160,8 @@ test('sensitive memories are filtered before retrieval', async () => {
 
   assert.equal((await vault.search('Blue Finch')).length, 0);
   assert.equal((await vault.search('Blue Finch', { includeSecret: true })).length, 1);
+  assert.deepEqual(await vault.search('Finch'), []);
+  assert.equal((await vault.search('Finch', { includeSecret: true })).length, 1);
   const resident = await readFile(join(vault.root, 'MEMORY.md'), 'utf8');
   assert.doesNotMatch(resident, /Blue Finch/);
 });
