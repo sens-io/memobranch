@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.2
 
 - The npm `mcp` subcommand now defaults to recall, expansion, history and capture. Set `AMEM_MCP_PROFILE=full` to retain advanced tools. The standalone MCP executable keeps its existing default.
 - Add a three-tool inspection profile, documented inputs and structured outputs alongside existing text results.

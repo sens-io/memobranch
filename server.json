@@ -7,12 +7,12 @@
     "url": "https://github.com/sens-io/memobranch",
     "source": "github"
   },
-  "version": "1.2.1",
+  "version": "1.2.2",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "memobranch",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "transport": { "type": "stdio" },
       "packageArguments": [
         { "type": "positional", "value": "mcp" }

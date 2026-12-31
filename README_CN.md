@@ -35,7 +35,7 @@ MemoBranch 把长期记忆保存在本地 Markdown Wiki 中，用 Git 记录变�
 安装 Node.js 20+ 和 Git 后，用一条命令启动临时资料库。首次运行会从 npm 下载演示包，无需模型密钥。
 
 ```bash
-npx --yes memobranch@1.2.1 demo
+npx --yes memobranch@1.2.2 demo
 ```
 
 1. 打开终端显示的本机地址，输入同一终端中的令牌。
@@ -60,7 +60,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-如需固定版本，可使用 `npm install -g memobranch@1.2.1`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
+如需固定版本，可使用 `npm install -g memobranch@1.2.2`。包提供 `memobranch` 和 `memobranch-mcp` 命令，以及下方示例使用的等价别名 `amem` 和 `amem-mcp`。
 
 #### 从源码安装（开发用途）
 
@@ -416,7 +416,7 @@ Git 命令默认最多运行 30 秒，可通过 `AMEM_GIT_TIMEOUT_MS` 调整（`
 > 自 npm `1.1.0` 起提供。安装或升级后即可启动：
 
 ```bash
-npm install -g memobranch@1.2.1
+npm install -g memobranch@1.2.2
 memobranch web --root /absolute/path/to/memory-vault --port 0
 ```
 
@@ -438,7 +438,7 @@ memobranch web --root /absolute/path/to/memory-vault --port 0
 
 ## 🔌 MCP 接入
 
-**选择工具集（尚未发布）**。npm 的 `mcp` 子命令默认使用 `core`。先用 `memory_recall` 召回，再用 `memory_expand` 展开缩略引用，或用 `memory_history` 查变更。采集证据的 `memory_capture` 需要写入权限。已有 Wiki、审核、共享或维护流程请在升级前设置 `AMEM_MCP_PROFILE=full`。下方独立命令 `memobranch-mcp` 仍默认使用 `full`。切换工具集不会授予权限。
+**选择工具集（1.2.2）**。npm 的 `mcp` 子命令默认使用 `core`。先用 `memory_recall` 召回，再用 `memory_expand` 展开缩略引用，或用 `memory_history` 查变更。采集证据的 `memory_capture` 需要写入权限。已有 Wiki、审核、共享或维护流程请在升级前设置 `AMEM_MCP_PROFILE=full`。下方独立命令 `memobranch-mcp` 仍默认使用 `full`。切换工具集不会授予权限。
 
 [Glama 检查版](https://glama.ai/mcp/servers/sens-io/memobranch) 使用 `inspect` 和只读权限，每次启动新建空库，仅提供召回、展开和历史查询。持久保存记忆请使用本地安装版。
 

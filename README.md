@@ -35,7 +35,7 @@ MemoBranch keeps long-term memory in a local Markdown Wiki backed by Git. Follow
 With Node.js 20+ and Git installed, start a temporary vault. The first run downloads MemoBranch from npm. No model key is needed.
 
 ```bash
-npx --yes memobranch@1.2.1 demo
+npx --yes memobranch@1.2.2 demo
 ```
 
 1. Open the local URL and enter the token printed in the same terminal.
@@ -60,7 +60,7 @@ npm install -g memobranch
 memobranch --help
 ```
 
-To pin this release, use `npm install -g memobranch@1.2.1`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
+To pin this release, use `npm install -g memobranch@1.2.2`. The package provides `memobranch` and `memobranch-mcp`, plus the equivalent aliases `amem` and `amem-mcp` used in the examples below.
 
 #### From Source (Development)
 
@@ -416,7 +416,7 @@ The local management console offers a dashboard, authorized memory/evidence brow
 > Available starting with npm version `1.1.0`. Install or upgrade, then start the console:
 
 ```bash
-npm install -g memobranch@1.2.1
+npm install -g memobranch@1.2.2
 memobranch web --root /absolute/path/to/memory-vault --port 0
 ```
 
@@ -438,7 +438,7 @@ Capture and proposal text follow the configured core character limit within that
 
 ## 🔌 MCP Integration
 
-**Choose a tool set (unreleased).** The npm `mcp` subcommand defaults to `core`. Start with `memory_recall`, use `memory_expand` for a compact reference, or `memory_history` to trace a change. `memory_capture` requires write access. For existing Wiki, review, sharing or maintenance workflows, set `AMEM_MCP_PROFILE=full` before upgrading. The standalone `memobranch-mcp` command below still defaults to `full`. Profiles never grant permissions.
+**Choose a tool set (1.2.2).** The npm `mcp` subcommand defaults to `core`. Start with `memory_recall`, use `memory_expand` for a compact reference, or `memory_history` to trace a change. `memory_capture` requires write access. For existing Wiki, review, sharing or maintenance workflows, set `AMEM_MCP_PROFILE=full` before upgrading. The standalone `memobranch-mcp` command below still defaults to `full`. Profiles never grant permissions.
 
 [Glama inspection](https://glama.ai/mcp/servers/sens-io/memobranch) uses `inspect` with read access and a fresh empty vault. Only recall, expansion and history are available. Install locally for persistent memory.
 
