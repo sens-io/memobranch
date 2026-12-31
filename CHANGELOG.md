@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2
+
+- The npm `mcp` subcommand now defaults to recall, expansion, history and capture. Set `AMEM_MCP_PROFILE=full` to retain advanced tools. The standalone MCP executable keeps its existing default.
+- Add a three-tool inspection profile, documented inputs and structured outputs alongside existing text results.
+
 ## 1.2.1
 
 - English keyword searches now find memories that end in a period or an ellipsis. Searching for `Chinese` and `Chinese.` returns the same lexical matches and scores. Dots inside names and versions such as `api.example.test` and `v1.2.3` stay significant.
